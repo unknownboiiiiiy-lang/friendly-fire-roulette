@@ -3,11 +3,13 @@ package com.friendlyfire.roulette;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.Holder;
 import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
+import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerBossEvent;
@@ -15,6 +17,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.BossEvent;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.effect.MobEffects;
@@ -25,6 +28,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Every call that touches a vanilla API whose name or signature has been changing between
@@ -65,17 +69,21 @@ public final class McCompat {
     // ------------------------------------------------------------------ sounds (heard only by that player)
 
     public static void sound(ServerPlayer p, SoundEvent event, float volume, float pitch) {
-        p.playNotifySound(event, net.minecraft.sounds.SoundSource.MASTER, volume, pitch);
+        sound(p, BuiltInRegistries.SOUND_EVENT.wrapAsHolder(event), volume, pitch);
     }
 
     public static void sound(ServerPlayer p, Holder<SoundEvent> event, float volume, float pitch) {
-        sound(p, event.value(), volume, pitch);
+        p.connection.send(new ClientboundSoundPacket(
+                event,
+                SoundSource.MASTER,
+                p.getX(), p.getY(), p.getZ(),
+                volume, pitch, p.getRandom().nextLong()));
     }
 
     /** Sound heard by everybody near a spot. */
     public static void worldSound(ServerLevel level, double x, double y, double z, SoundEvent event,
                                   float volume, float pitch) {
-        level.playSound(null, x, y, z, event, net.minecraft.sounds.SoundSource.PLAYERS, volume, pitch);
+        level.playSound(null, x, y, z, event, SoundSource.PLAYERS, volume, pitch);
     }
 
     // ------------------------------------------------------------------ world effects
@@ -161,7 +169,7 @@ public final class McCompat {
     // ------------------------------------------------------------------ boss bars
 
     public static ServerBossEvent newBar(Component name, String color) {
-        return new ServerBossEvent(name, BossEvent.BossBarColor.valueOf(color), BossEvent.BossBarOverlay.PROGRESS);
+        return new ServerBossEvent(UUID.randomUUID(), name, BossEvent.BossBarColor.valueOf(color), BossEvent.BossBarOverlay.PROGRESS);
     }
 
     public static void setBarColor(ServerBossEvent bar, String color) {
