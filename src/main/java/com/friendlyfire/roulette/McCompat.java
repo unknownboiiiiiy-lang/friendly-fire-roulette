@@ -1,9 +1,12 @@
 package com.friendlyfire.roulette;
 
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
@@ -24,13 +27,14 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
-import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -67,6 +71,11 @@ public final class McCompat {
 
     public static void actionBar(ServerPlayer p, Component text) {
         p.sendSystemMessage(text, true);
+    }
+
+    /** A normal chat line only this player sees. */
+    public static void chat(ServerPlayer p, Component text) {
+        p.sendSystemMessage(text);
     }
 
     // ------------------------------------------------------------------ sounds (heard only by that player)
@@ -121,6 +130,43 @@ public final class McCompat {
         p.addEffect(new MobEffectInstance(MobEffects.LEVITATION, ticks, amplifier, false, true));
     }
 
+    public static void clearLevitation(ServerPlayer p) {
+        p.removeEffect(MobEffects.LEVITATION);
+    }
+
+    public static void blind(ServerPlayer p, int ticks) {
+        p.addEffect(new MobEffectInstance(MobEffects.BLINDNESS, ticks, 0, false, true));
+    }
+
+    // ------------------------------------------------------------------ eating / world queries
+
+    /** True while the player is in the middle of eating something with a food component. */
+    public static boolean isEatingFood(ServerPlayer p) {
+        return p.isUsingItem() && p.getUseItem().has(DataComponents.FOOD);
+    }
+
+    public static int useRemaining(ServerPlayer p) {
+        return p.getUseItemRemainingTicks();
+    }
+
+    public static boolean isLoaded(ServerLevel level, BlockPos pos) {
+        return level.hasChunkAt(pos);
+    }
+
+    public static int minY(ServerLevel level) {
+        return level.getMinY();
+    }
+
+    public static int maxY(ServerLevel level) {
+        return level.getMaxY();
+    }
+
+    /** Nothing to collide with here (air, grass, water...) and not lava. */
+    public static boolean isPassable(ServerLevel level, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        return state.getCollisionShape(level, pos).isEmpty() && !state.is(Blocks.LAVA);
+    }
+
     // ------------------------------------------------------------------ items / entities
 
     /** Drops a stack as an item entity with a pickup delay and a small random toss. */
@@ -134,10 +180,18 @@ public final class McCompat {
         level.addFreshEntity(item);
     }
 
-    public static void spawnTnt(ServerLevel level, double x, double y, double z, int fuseTicks, LivingEntity owner) {
-        PrimedTnt tnt = new PrimedTnt(level, x, y, z, owner);
-        tnt.setFuse(fuseTicks);
-        level.addFreshEntity(tnt);
+    /**
+     * Spawns a charged (powered) creeper. Done through the vanilla /summon command so the
+     * "powered" flag is set the same way the game itself does it, whatever the entity API looks like.
+     * With ignite=true it also starts swelling immediately and blows after fuseTicks.
+     */
+    public static void spawnChargedCreeper(ServerLevel level, double x, double y, double z,
+                                           boolean ignite, int fuseTicks) {
+        MinecraftServer server = level.getServer();
+        String nbt = ignite ? "{powered:1b,ignited:1b,Fuse:" + fuseTicks + "s}" : "{powered:1b}";
+        String command = String.format(Locale.ROOT, "summon minecraft:creeper %.2f %.2f %.2f %s", x, y, z, nbt);
+        CommandSourceStack source = server.createCommandSourceStack().withLevel(level).withSuppressedOutput();
+        server.getCommands().performPrefixedCommand(source, command);
     }
 
     /** Teleport inside the player's current dimension. */
@@ -166,7 +220,7 @@ public final class McCompat {
             remaining -= taken;
         }
         if (remaining <= 0) {
-            level.broadcastEntityEvent(victim, (byte) 2);
+            flinch(victim);
             return;
         }
         float health = victim.getHealth();
@@ -174,8 +228,21 @@ public final class McCompat {
             victim.hurtServer(level, level.damageSources().magic(), Float.MAX_VALUE);
         } else {
             victim.setHealth(health - remaining);
-            level.broadcastEntityEvent(victim, (byte) 2); // hurt flash + sound
+            flinch(victim);
         }
+    }
+
+    /**
+     * Makes a hit that bypassed the normal damage path still look and feel like one: the damage
+     * event (hurt sound + red flash for everybody nearby), the hurt-animation packet (camera tilt
+     * for the victim) and a tiny upward hop.
+     */
+    public static void flinch(ServerPlayer victim) {
+        ServerLevel level = level(victim);
+        level.broadcastDamageEvent(victim, level.damageSources().magic());
+        victim.connection.send(new ClientboundHurtAnimationPacket(victim));
+        Vec3 v = victim.getDeltaMovement();
+        setMotion(victim, v.x, Math.max(v.y, 0.2), v.z);
     }
 
     public static void kill(ServerPlayer p) {

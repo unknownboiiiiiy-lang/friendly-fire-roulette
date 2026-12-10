@@ -45,26 +45,27 @@ public final class RouletteConfig {
                 },
                 "swap-places": { "enabled": true, "weight": 1, "cooldown-seconds": 2 },
                 "shared-health": { "enabled": true, "weight": 1 },
-                "lava-floor": {
-                  "enabled": true, "weight": 1, "interval-seconds": 8, "duration-ticks": 50, "warn-ticks": 15
-                },
+                "magma-floor": { "enabled": true, "weight": 1, "duration-ticks": 50, "check-ticks": 2 },
                 "inventory-swap": { "enabled": true, "weight": 1, "interval-seconds": 20 },
                 "damage-roulette": { "enabled": true, "weight": 1 },
                 "pacifist-pact": { "enabled": true, "weight": 1, "knockback-blocks": 6.0, "hop-speed": 0.4, "cooldown-seconds": 0.5 },
                 "personal-space": {
-                  "enabled": true, "weight": 1, "radius-blocks": 4.0, "delay-seconds": 2,
+                  "enabled": true, "weight": 1, "radius-blocks": 10.0, "delay-seconds": 2,
                   "levitation-seconds": 2, "levitation-amplifier": 1
                 },
-                "magnet": { "enabled": true, "weight": 1, "interval-seconds": 10, "pull-blocks": 3.0 },
+                "magnet": { "enabled": true, "weight": 1, "interval-seconds": 5, "radius-blocks": 20.0, "pull-blocks": 5.0 },
                 "pickpocket-punch": { "enabled": true, "weight": 1, "cooldown-seconds": 2 },
                 "butterfingers": {
                   "enabled": true, "weight": 1, "drop-count": 3, "cooldown-seconds": 1, "pickup-delay-ticks": 30
                 },
                 "explosive-mining": {
-                  "enabled": true, "weight": 1, "blocks-per-explosion": 10, "fuse-ticks": 40,
-                  "harmless-launch-only": false, "explosion-power": 3.0
+                  "enabled": true, "weight": 1, "blocks-per-explosion": 10, "ignite-creeper": false,
+                  "fuse-ticks": 30, "harmless-launch-only": false, "explosion-power": 3.0
                 },
-                "sudden-death": { "enabled": true, "weight": 1, "max-hearts": 1.0, "duration-seconds": 45 }
+                "blink-hiccup": { "enabled": true, "weight": 1, "min-blocks": 5, "max-blocks": 12, "attempts": 12 },
+                "sudden-death": { "enabled": true, "weight": 1, "max-hearts": 1.0, "duration-seconds": 45 },
+                "sudden-blindness": { "enabled": true, "weight": 1, "interval-seconds": 20, "duration-seconds": 5 },
+                "bungee-leash": { "enabled": true, "weight": 1, "max-distance-blocks": 12.0, "check-ticks": 2 }
               }
             }
             """;

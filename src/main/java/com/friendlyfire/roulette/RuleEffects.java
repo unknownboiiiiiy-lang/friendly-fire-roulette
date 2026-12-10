@@ -47,7 +47,8 @@ public final class RuleEffects {
     private final RouletteManager manager;
     private final Random random = new Random();
 
-    // Hot Potato
+    // Hot Potato (global event: ends for everybody after the first explosion)
+    private boolean hotOver;
     private UUID hotIt;
     private int hotSeconds;
     private long hotAssignedTick = -1;
@@ -55,18 +56,18 @@ public final class RuleEffects {
     // Inventory Swap
     private int invCountdown;
 
-    // Shared Health
+    // Shared Health (world-link)
+    private boolean sharedLink;
     private double pool = -1;
     private final Map<UUID, Float> poolLast = new HashMap<>();
 
     // Vampiric natural-regen guard
     private final Map<UUID, Float> lastHealth = new HashMap<>();
 
-    // Lava Floor
+    // Magma Floor
     private record MagmaKey(ResourceKey<Level> dimension, BlockPos pos) {
     }
 
-    private final Map<UUID, Integer> lavaTimers = new HashMap<>();
     private final Map<MagmaKey, BlockState> pendingMagma = new HashMap<>();
 
     // Anti-Gravity
@@ -93,6 +94,8 @@ public final class RuleEffects {
 
     // Personal Space: holder -> (other player -> tick they first came within range)
     private final Map<UUID, Map<UUID, Long>> closeSince = new HashMap<>();
+    /** Players we currently have levitating (so we can lift it the moment the pair separates). */
+    private final Set<UUID> spaceLevitated = new HashSet<>();
 
     // Magnet
     private final Map<UUID, Integer> magnetTimers = new HashMap<>();
@@ -102,6 +105,11 @@ public final class RuleEffects {
 
     // Explosive Mining
     private final Map<UUID, Integer> blocksMined = new HashMap<>();
+
+    // Sudden Blindness / Bungee Leash / Blink Hiccup
+    private int blindCountdown = -1;
+    private final Map<UUID, Long> leashCue = new HashMap<>();
+    private final Map<UUID, Integer> eatRemaining = new HashMap<>();
 
     // Sudden Death: expiry tick per player, and players whose burst has already ended
     private final Map<UUID, Long> suddenUntil = new HashMap<>();
@@ -116,6 +124,7 @@ public final class RuleEffects {
 
     void start() {
         invCountdown = cfg.i("rules.inventory-swap.interval-seconds", 20);
+        blindCountdown = cfg.i("rules.sudden-blindness.interval-seconds", 20);
     }
 
     void shutdown() {
@@ -129,14 +138,21 @@ public final class RuleEffects {
                 McCompat.setGlowing(p, false);
                 clearGlass(p);
                 removeMaxHealth(p, SUDDEN_ID);
+                if (spaceLevitated.contains(p.getUUID())) {
+                    McCompat.clearLevitation(p);
+                }
             }
         }
+        spaceLevitated.clear();
+        leashCue.clear();
+        eatRemaining.clear();
+        hotOver = false;
+        sharedLink = false;
         hotIt = null;
         hotAssignedTick = -1;
         pool = -1;
         poolLast.clear();
         lastHealth.clear();
-        lavaTimers.clear();
         antiGravityReady.clear();
         sneaking.clear();
         noFall.clear();
@@ -157,9 +173,8 @@ public final class RuleEffects {
     void activate(ServerPlayer p, RuleType rule) {
         switch (rule) {
             case GLASS_CANNON -> applyGlass(p);
-            case LAVA_FLOOR -> lavaTimers.put(p.getUUID(), cfg.i("rules.lava-floor.interval-seconds", 8));
             case VAMPIRIC -> lastHealth.put(p.getUUID(), p.getHealth());
-            case MAGNET -> magnetTimers.put(p.getUUID(), cfg.i("rules.magnet.interval-seconds", 10));
+            case MAGNET -> magnetTimers.put(p.getUUID(), cfg.i("rules.magnet.interval-seconds", 5));
             case EXPLOSIVE_MINING -> blocksMined.put(p.getUUID(), 0);
             case SUDDEN_DEATH -> startSuddenDeath(p);
             default -> {
@@ -178,7 +193,7 @@ public final class RuleEffects {
                 }
             }
             case SHARED_HEALTH -> poolLast.remove(p.getUUID());
-            case LAVA_FLOOR -> lavaTimers.remove(p.getUUID());
+            case BLINK_HICCUP -> eatRemaining.remove(p.getUUID());
             case VAMPIRIC -> lastHealth.remove(p.getUUID());
             case MAGNET -> magnetTimers.remove(p.getUUID());
             case EXPLOSIVE_MINING -> blocksMined.remove(p.getUUID());
@@ -198,7 +213,9 @@ public final class RuleEffects {
     void forget(UUID id) {
         poolLast.remove(id);
         lastHealth.remove(id);
-        lavaTimers.remove(id);
+        leashCue.remove(id);
+        eatRemaining.remove(id);
+        spaceLevitated.remove(id);
         antiGravityReady.remove(id);
         sneaking.remove(id);
         noFall.remove(id);
@@ -222,7 +239,7 @@ public final class RuleEffects {
     }
 
     void onPlayerDeath(ServerPlayer dead) {
-        if (manager.ruleOf(dead) == RuleType.SHARED_HEALTH) {
+        if (sharedLink && RouletteManager.isEligible(dead)) {
             killPool(dead);
         }
         noFall.remove(dead.getUUID());
@@ -236,14 +253,17 @@ public final class RuleEffects {
         guardNaturalRegen();
         tickPersonalSpace();
         tickSuddenDeath();
+        tickMagmaFloor();
+        tickBungeeLeash();
+        tickBlinkHiccup();
     }
 
     /** Runs once per second while the roulette is running. */
     void tickSecond() {
         tickHotPotato();
-        tickLava();
         tickInventorySwap();
         tickMagnet();
+        tickSuddenBlindness();
     }
 
     // ------------------------------------------------------------------ helpers
@@ -538,7 +558,20 @@ public final class RuleEffects {
         return hotSeconds;
     }
 
+    /** True once the potato has gone off this round (nobody is IT until the next round). */
+    boolean isHotPotatoOver() {
+        return hotOver;
+    }
+
+    /** Called by the manager at the start of every round / forced global event. */
+    void beginRound() {
+        hotOver = false;
+    }
+
     private void reconcileHotPotato() {
+        if (hotOver) {
+            return;
+        }
         List<ServerPlayer> holders = manager.holders(RuleType.HOT_POTATO);
         ServerPlayer it = hotIt == null ? null : manager.player(hotIt);
         if (it != null && !holders.contains(it)) {
@@ -616,45 +649,56 @@ public final class RuleEffects {
     private void explode(ServerPlayer it) {
         float power = (float) cfg.d("rules.hot-potato.explosion-power", 2.5);
         boolean breaks = cfg.b("rules.hot-potato.explosion-breaks-blocks", false);
+        // The event ends for everyone: nobody is IT any more and no new potato is handed out
+        // until the next round.
+        hotOver = true;
+        hotIt = null;
+        McCompat.setGlowing(it, false);
+        for (ServerPlayer p : manager.holders(RuleType.HOT_POTATO)) {
+            McCompat.setGlowing(p, false);
+        }
         McCompat.explode(McCompat.level(it), it.getX(), it.getY(), it.getZ(), power, breaks);
-
-        hotSeconds = cfg.i("rules.hot-potato.seconds-to-punch", 20);
-        hotAssignedTick = manager.tickCount();
-        List<ServerPlayer> others = new ArrayList<>(manager.holders(RuleType.HOT_POTATO));
-        others.remove(it);
-        if (!others.isEmpty()) {
-            setIt(others.get(random.nextInt(others.size())));
+        for (ServerPlayer p : manager.holders(RuleType.HOT_POTATO)) {
+            McCompat.actionBar(p, Component.literal("The potato exploded - Hot Potato is over!")
+                    .withStyle(ChatFormatting.RED));
         }
     }
 
-    // ------------------------------------------------------------------ Lava Floor Pulse
+    // ------------------------------------------------------------------ Magma Floor
 
-    private void tickLava() {
-        int interval = cfg.i("rules.lava-floor.interval-seconds", 8);
-        for (ServerPlayer p : manager.holders(RuleType.LAVA_FLOOR)) {
-            int t = lavaTimers.getOrDefault(p.getUUID(), interval) - 1;
-            if (t <= 0) {
-                telegraphLava(p);
-                t = interval;
+    /**
+     * No delay: every few ticks, whatever solid block a holder is standing on turns into magma
+     * straight away and goes back to what it was after duration-ticks.
+     */
+    private void tickMagmaFloor() {
+        int every = Math.max(1, cfg.i("rules.magma-floor.check-ticks", 2));
+        if (manager.tickCount() % every != 0) {
+            return;
+        }
+        for (ServerPlayer p : manager.holders(RuleType.MAGMA_FLOOR)) {
+            if (p.isAlive() && p.onGround()) {
+                convertToMagma(p);
             }
-            lavaTimers.put(p.getUUID(), t);
         }
-    }
-
-    private void telegraphLava(ServerPlayer p) {
-        ServerLevel level = McCompat.level(p);
-        McCompat.worldSound(level, p.getX(), p.getY(), p.getZ(), SoundEvents.LAVA_POP, 1f, 0.8f);
-        McCompat.particles(level, ParticleTypes.FLAME, p.getX(), p.getY() + 0.1, p.getZ(),
-                25, 0.4, 0.05, 0.4, 0.02);
-        manager.schedule(Math.max(1, cfg.i("rules.lava-floor.warn-ticks", 15)), () -> convertToMagma(p));
     }
 
     private void convertToMagma(ServerPlayer p) {
-        if (p.isRemoved() || !p.isAlive() || !manager.has(p, RuleType.LAVA_FLOOR)) {
-            return;
-        }
         ServerLevel level = McCompat.level(p);
-        BlockPos pos = BlockPos.containing(p.getX(), p.getY() - 0.1, p.getZ());
+        // Check the blocks under all four corners of the hitbox so edges count as "standing on".
+        double half = p.getBbWidth() / 2.0 - 0.01;
+        double y = p.getY() - 0.1;
+        Set<BlockPos> seen = new HashSet<>();
+        for (double dx : new double[]{-half, half}) {
+            for (double dz : new double[]{-half, half}) {
+                BlockPos pos = BlockPos.containing(p.getX() + dx, y, p.getZ() + dz);
+                if (seen.add(pos)) {
+                    magmaAt(level, pos);
+                }
+            }
+        }
+    }
+
+    private void magmaAt(ServerLevel level, BlockPos pos) {
         BlockState state = level.getBlockState(pos);
         if (!canTurnToMagma(level, pos, state)) {
             return;
@@ -665,7 +709,7 @@ public final class RuleEffects {
         }
         pendingMagma.put(key, state);
         level.setBlock(pos, Blocks.MAGMA_BLOCK.defaultBlockState(), 2);
-        manager.schedule(Math.max(1, cfg.i("rules.lava-floor.duration-ticks", 50)), () -> restoreMagma(key));
+        manager.schedule(Math.max(1, cfg.i("rules.magma-floor.duration-ticks", 50)), () -> restoreMagma(key));
     }
 
     private static boolean canTurnToMagma(ServerLevel level, BlockPos pos, BlockState state) {
@@ -884,15 +928,17 @@ public final class RuleEffects {
         Set<UUID> holderIds = holders.stream().map(ServerPlayer::getUUID).collect(Collectors.toSet());
         closeSince.keySet().retainAll(holderIds);
         if (holders.isEmpty()) {
+            endLevitation(new HashSet<>());
             return;
         }
-        double radius = cfg.d("rules.personal-space.radius-blocks", 4.0);
+        double radius = cfg.d("rules.personal-space.radius-blocks", 10.0);
         double r2 = radius * radius;
         long delay = (long) (cfg.d("rules.personal-space.delay-seconds", 2) * 20.0);
         int levTicks = Math.max(1, cfg.i("rules.personal-space.levitation-seconds", 2)) * 20;
         int amp = Math.max(0, cfg.i("rules.personal-space.levitation-amplifier", 1));
         long now = manager.tickCount();
         List<ServerPlayer> everyone = aliveEligible();
+        Set<UUID> levitatedNow = new HashSet<>();
 
         for (ServerPlayer h : holders) {
             Map<UUID, Long> map = closeSince.computeIfAbsent(h.getUUID(), k -> new HashMap<>());
@@ -906,16 +952,34 @@ public final class RuleEffects {
                 if (now - since >= delay) {
                     McCompat.levitate(h, levTicks, amp); // refreshed while they stay close
                     McCompat.levitate(o, levTicks, amp);
+                    levitatedNow.add(h.getUUID());
+                    levitatedNow.add(o.getUUID());
                 }
             }
             map.keySet().retainAll(near);
         }
+        // Anyone we levitated earlier who is no longer in a close pair falls back down right away.
+        endLevitation(levitatedNow);
+    }
+
+    /** Removes our Levitation from everyone we levitated who is not in {@code keep}. */
+    private void endLevitation(Set<UUID> keep) {
+        for (UUID id : new ArrayList<>(spaceLevitated)) {
+            if (!keep.contains(id)) {
+                spaceLevitated.remove(id);
+                ServerPlayer p = manager.player(id);
+                if (p != null) {
+                    McCompat.clearLevitation(p);
+                }
+            }
+        }
+        spaceLevitated.addAll(keep);
     }
 
     // ------------------------------------------------------------------ Magnet
 
     private void tickMagnet() {
-        int interval = Math.max(1, cfg.i("rules.magnet.interval-seconds", 10));
+        int interval = Math.max(1, cfg.i("rules.magnet.interval-seconds", 5));
         for (ServerPlayer m : manager.holders(RuleType.MAGNET)) {
             int t = magnetTimers.getOrDefault(m.getUUID(), interval) - 1;
             if (t <= 0) {
@@ -928,15 +992,17 @@ public final class RuleEffects {
 
     private void pull(ServerPlayer magnet) {
         ServerLevel level = McCompat.level(magnet);
-        double pullBlocks = cfg.d("rules.magnet.pull-blocks", 3.0);
+        double pullBlocks = cfg.d("rules.magnet.pull-blocks", 5.0);
+        double radius = cfg.d("rules.magnet.radius-blocks", 20.0);
+        double radius2 = radius * radius;
         McCompat.worldSound(level, magnet.getX(), magnet.getY(), magnet.getZ(), SoundEvents.ENDERMAN_TELEPORT, 1f, 0.5f);
         McCompat.particles(level, ParticleTypes.PORTAL, magnet.getX(), magnet.getY() + 1, magnet.getZ(),
                 40, 0.5, 0.8, 0.5, 0.5);
         McCompat.actionBar(magnet, Component.literal("Magnet pulse!").withStyle(ChatFormatting.DARK_BLUE));
 
         for (ServerPlayer o : aliveEligible()) {
-            if (o == magnet || McCompat.level(o) != level) {
-                continue;
+            if (o == magnet || McCompat.level(o) != level || o.distanceToSqr(magnet) > radius2) {
+                continue; // only players within radius-blocks get pulled
             }
             double dx = magnet.getX() - o.getX();
             double dz = magnet.getZ() - o.getZ();
@@ -1050,9 +1116,14 @@ public final class RuleEffects {
             // block-safe knockback blast: hurts/launches entities but never breaks blocks
             McCompat.explode(level, x, y, z, (float) cfg.d("rules.explosive-mining.explosion-power", 3.0), false);
         } else {
-            McCompat.spawnTnt(level, x, y, z, Math.max(1, cfg.i("rules.explosive-mining.fuse-ticks", 40)), p);
+            // a charged creeper appears where the block was; it blows up when it decides to
+            // (or right away with ignite-creeper)
+            McCompat.spawnChargedCreeper(level, x, pos.getY(), z,
+                    cfg.b("rules.explosive-mining.ignite-creeper", false),
+                    Math.max(1, cfg.i("rules.explosive-mining.fuse-ticks", 30)));
         }
-        McCompat.actionBar(p, Component.literal("Block #" + needed + " - boom!").withStyle(ChatFormatting.RED));
+        McCompat.actionBar(p, Component.literal("Block #" + needed + " - charged creeper!")
+                .withStyle(ChatFormatting.RED));
     }
 
     // ------------------------------------------------------------------ Sudden Death
@@ -1092,10 +1163,183 @@ public final class RuleEffects {
         }
     }
 
+    // ------------------------------------------------------------------ Sudden Blindness (global event)
+
+    private void tickSuddenBlindness() {
+        List<ServerPlayer> holders = manager.holders(RuleType.SUDDEN_BLINDNESS);
+        int interval = Math.max(1, cfg.i("rules.sudden-blindness.interval-seconds", 20));
+        if (holders.isEmpty()) {
+            blindCountdown = interval;
+            return;
+        }
+        blindCountdown--;
+        if (blindCountdown > 0) {
+            return;
+        }
+        blindCountdown = interval;
+        int ticks = Math.max(1, cfg.i("rules.sudden-blindness.duration-seconds", 5)) * 20;
+        for (ServerPlayer p : holders) {
+            if (p.isAlive()) {
+                McCompat.blind(p, ticks);
+                McCompat.sound(p, SoundEvents.WARDEN_HEARTBEAT, 1f, 1f);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Bungee Leash (global event)
+
+    /**
+     * Everyone in a dimension is tied to the group's centre: nobody may be further than half the
+     * max distance from it, which keeps every pair within max-distance-blocks. Anyone beyond that
+     * gets yanked back with a velocity packet (not a teleport).
+     */
+    private void tickBungeeLeash() {
+        int every = Math.max(1, cfg.i("rules.bungee-leash.check-ticks", 2));
+        if (manager.tickCount() % every != 0) {
+            return;
+        }
+        List<ServerPlayer> holders = manager.holders(RuleType.BUNGEE_LEASH);
+        if (holders.size() < 2) {
+            return;
+        }
+        double maxDist = Math.max(2.0, cfg.d("rules.bungee-leash.max-distance-blocks", 12.0));
+        double allowed = maxDist / 2.0;
+        Map<ServerLevel, List<ServerPlayer>> byLevel = new HashMap<>();
+        for (ServerPlayer p : holders) {
+            if (p.isAlive()) {
+                byLevel.computeIfAbsent(McCompat.level(p), k -> new ArrayList<>()).add(p);
+            }
+        }
+        long now = manager.tickCount();
+        for (Map.Entry<ServerLevel, List<ServerPlayer>> e : byLevel.entrySet()) {
+            List<ServerPlayer> group = e.getValue();
+            if (group.size() < 2) {
+                continue;
+            }
+            double cx = 0, cy = 0, cz = 0;
+            for (ServerPlayer p : group) {
+                cx += p.getX();
+                cy += p.getY();
+                cz += p.getZ();
+            }
+            cx /= group.size();
+            cy /= group.size();
+            cz /= group.size();
+            for (ServerPlayer p : group) {
+                if (p.isPassenger()) {
+                    continue;
+                }
+                double dx = cx - p.getX();
+                double dy = cy - p.getY();
+                double dz = cz - p.getZ();
+                double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                if (dist <= allowed || dist < 1.0E-3) {
+                    continue;
+                }
+                double over = dist - allowed;
+                double speed = Math.min(1.6, 0.25 + over * 0.15); // stronger the further they strayed
+                Vec3 cur = p.getDeltaMovement();
+                double vy = dy / dist * speed;
+                if (p.onGround()) {
+                    vy = Math.max(vy, 0.2);
+                }
+                McCompat.setMotion(p, dx / dist * speed, Math.max(vy, Math.min(cur.y, 0.5)), dz / dist * speed);
+                if (now >= leashCue.getOrDefault(p.getUUID(), 0L)) {
+                    leashCue.put(p.getUUID(), now + 15);
+                    McCompat.sound(p, SoundEvents.NOTE_BLOCK_BASS, 1f, 0.6f);
+                    McCompat.actionBar(p, Component.literal("The leash yanks you back!")
+                            .withStyle(ChatFormatting.AQUA));
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Blink Hiccup
+
+    /** Spots eating ending (the held item stops being "in use" while almost fully eaten). */
+    private void tickBlinkHiccup() {
+        Set<UUID> seen = new HashSet<>();
+        for (ServerPlayer p : manager.holders(RuleType.BLINK_HICCUP)) {
+            UUID id = p.getUUID();
+            seen.add(id);
+            if (!p.isAlive()) {
+                eatRemaining.remove(id);
+                continue;
+            }
+            if (McCompat.isEatingFood(p)) {
+                eatRemaining.put(id, McCompat.useRemaining(p));
+            } else {
+                Integer last = eatRemaining.remove(id);
+                if (last != null && last <= 2) { // ran all the way down = finished, not cancelled
+                    blink(p);
+                }
+            }
+        }
+        eatRemaining.keySet().retainAll(seen);
+    }
+
+    private void blink(ServerPlayer p) {
+        ServerLevel level = McCompat.level(p);
+        double min = Math.max(0, cfg.d("rules.blink-hiccup.min-blocks", 5));
+        double max = Math.max(min, cfg.d("rules.blink-hiccup.max-blocks", 12));
+        int attempts = Math.max(1, cfg.i("rules.blink-hiccup.attempts", 12));
+        int lo = McCompat.minY(level);
+        int hi = McCompat.maxY(level);
+        int baseY = p.getBlockY();
+
+        for (int a = 0; a < attempts; a++) {
+            double angle = random.nextDouble() * Math.PI * 2.0;
+            double dist = min + random.nextDouble() * (max - min);
+            int bx = (int) Math.floor(p.getX() + Math.cos(angle) * dist);
+            int bz = (int) Math.floor(p.getZ() + Math.sin(angle) * dist);
+            // Nearest height first: same level, then 1 up, 1 down, 2 up ... No ground check on
+            // purpose, so a blink can drop you off a cliff.
+            for (int step = 0; step <= 16; step++) {
+                int off = (step % 2 == 1) ? (step + 1) / 2 : -(step / 2);
+                int y = baseY + off;
+                if (y < lo || y + 1 >= hi) {
+                    continue;
+                }
+                BlockPos feet = new BlockPos(bx, y, bz);
+                BlockPos head = feet.above();
+                if (!McCompat.isLoaded(level, feet)) {
+                    break;
+                }
+                if (McCompat.isPassable(level, feet) && McCompat.isPassable(level, head)) {
+                    McCompat.particles(level, ParticleTypes.PORTAL, p.getX(), p.getY() + 1, p.getZ(),
+                            30, 0.3, 0.6, 0.3, 0.4);
+                    McCompat.teleportSameLevel(p, bx + 0.5, y, bz + 0.5, p.getYRot(), p.getXRot());
+                    McCompat.particles(level, ParticleTypes.PORTAL, bx + 0.5, y + 1, bz + 0.5,
+                            30, 0.3, 0.6, 0.3, 0.4);
+                    McCompat.sound(p, SoundEvents.CHORUS_FRUIT_TELEPORT, 1f, 1f);
+                    McCompat.actionBar(p, Component.literal("Hiccup! You blinked away.")
+                            .withStyle(ChatFormatting.LIGHT_PURPLE));
+                    return;
+                }
+            }
+        }
+        McCompat.actionBar(p, Component.literal("Hiccup... but there was nowhere to blink to")
+                .withStyle(ChatFormatting.GRAY));
+    }
+
     // ------------------------------------------------------------------ Shared Health Pool
 
+    /**
+     * World-Link rule: as soon as ONE player holds Shared Health, every eligible player in the
+     * world shares the single pool (each still keeps their own personal rule).
+     */
+    private List<ServerPlayer> sharedMembers() {
+        boolean linked = manager.holders(RuleType.SHARED_HEALTH).stream().anyMatch(ServerPlayer::isAlive);
+        return linked ? aliveEligible() : new ArrayList<>();
+    }
+
+    boolean isSharedLinkActive() {
+        return sharedLink;
+    }
+
     private void syncSharedHealth() {
-        List<ServerPlayer> members = manager.holders(RuleType.SHARED_HEALTH);
+        List<ServerPlayer> members = sharedMembers();
+        sharedLink = !members.isEmpty();
         if (members.isEmpty()) {
             pool = -1;
             poolLast.clear();
@@ -1141,7 +1385,8 @@ public final class RuleEffects {
     private void killPool(ServerPlayer dead) {
         pool = -1;
         poolLast.clear();
-        for (ServerPlayer o : manager.holders(RuleType.SHARED_HEALTH)) {
+        sharedLink = false; // stops the kills below from re-triggering this
+        for (ServerPlayer o : aliveEligible()) {
             if (o != dead && o.isAlive()) {
                 McCompat.kill(o);
             }

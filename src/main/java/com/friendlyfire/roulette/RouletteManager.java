@@ -32,6 +32,8 @@ public final class RouletteManager {
     private final Map<UUID, RuleType> lastRules = new HashMap<>();
     private final Map<UUID, ServerBossEvent> bars = new HashMap<>();
     private RuleType lastGlobal;
+    /** The global event taking over the current round (null when players have their own rules). */
+    private RuleType activeGlobal;
 
     private boolean running;
     private int remaining;
@@ -162,6 +164,7 @@ public final class RouletteManager {
         }
         assignments.clear();
         bars.clear();
+        activeGlobal = null;
         effects.shutdown();
         tasks.clear();
     }
@@ -193,6 +196,12 @@ public final class RouletteManager {
     /** Gives the given rule to the given players right now (for retakes). */
     public int forceRule(RuleType rule, Collection<ServerPlayer> targets) {
         int count = 0;
+        if (rule.isGlobal()) {
+            // a global event always takes over the whole round, whoever it was aimed at
+            effects.beginRound();
+            activeGlobal = rule;
+            targets = eligiblePlayers();
+        }
         for (ServerPlayer p : targets) {
             if (!isEligible(p)) {
                 continue;
@@ -202,6 +211,7 @@ public final class RouletteManager {
             count++;
         }
         effects.reconcile();
+        announceWorldLink();
         refreshBars();
         return count;
     }
@@ -279,13 +289,17 @@ public final class RouletteManager {
 
     public void rotate() {
         List<ServerPlayer> eligible = eligiblePlayers();
-        boolean global = config.b("same-rule-for-everyone", false);
+        boolean sameRule = config.b("same-rule-for-everyone", false);
         boolean avoid = config.b("avoid-repeats", true);
+        boolean allowGlobal = eligible.size() >= 2; // global events need company
+
+        effects.beginRound();
+        activeGlobal = null;
 
         Map<UUID, RuleType> next = new HashMap<>();
         if (!eligible.isEmpty()) {
-            if (global) {
-                RuleType r = pickRule(avoid ? lastGlobal : null, eligible.size());
+            if (sameRule) {
+                RuleType r = pickRule(avoid ? lastGlobal : null, eligible.size(), allowGlobal);
                 lastGlobal = r;
                 if (r != null) {
                     for (ServerPlayer p : eligible) {
@@ -294,13 +308,27 @@ public final class RouletteManager {
                 }
             } else {
                 for (ServerPlayer p : eligible) {
-                    RuleType r = pickRule(avoid ? lastRules.get(p.getUUID()) : null, eligible.size());
+                    RuleType r = pickRule(avoid ? lastRules.get(p.getUUID()) : null, eligible.size(), allowGlobal);
                     if (r != null) {
                         next.put(p.getUUID(), r);
                     }
                 }
             }
-            ensureTeamSizes(eligible, next);
+            // If anybody rolled a global event, one of the rolled ones takes over everybody.
+            List<RuleType> rolledGlobals = new ArrayList<>();
+            for (RuleType r : next.values()) {
+                if (r.isGlobal()) {
+                    rolledGlobals.add(r);
+                }
+            }
+            if (!rolledGlobals.isEmpty() && allowGlobal) {
+                activeGlobal = rolledGlobals.get(random.nextInt(rolledGlobals.size()));
+                for (ServerPlayer p : eligible) {
+                    next.put(p.getUUID(), activeGlobal);
+                }
+            } else {
+                ensureTeamSizes(eligible, next);
+            }
         }
         if (next.isEmpty() && !eligible.isEmpty()) {
             FriendlyFireRouletteMod.LOGGER.warn("No rules are enabled in the config - nobody got a rule.");
@@ -314,10 +342,26 @@ public final class RouletteManager {
             }
         }
         effects.reconcile();
+        announceWorldLink();
         refreshBars();
     }
 
-    /** Team rules (hot potato, shared health, inventory swap) need at least two holders. */
+    /** Shared Health is a world-link rule: tell everybody who didn't roll it that they're in too. */
+    private void announceWorldLink() {
+        if (holders(RuleType.SHARED_HEALTH).isEmpty()) {
+            return;
+        }
+        for (ServerPlayer p : eligiblePlayers()) {
+            if (assignments.get(p.getUUID()) != RuleType.SHARED_HEALTH) {
+                McCompat.chat(p, Component.literal("[Shared Health Pool] Someone rolled it - everyone shares one health bar this round!")
+                        .withStyle(RuleType.SHARED_HEALTH.textColor()));
+                McCompat.actionBar(p, Component.literal("Your health is linked with everyone")
+                        .withStyle(RuleType.SHARED_HEALTH.textColor()));
+            }
+        }
+    }
+
+    /** Team rules (inventory swap) need at least two holders. */
     private void ensureTeamSizes(List<ServerPlayer> eligible, Map<UUID, RuleType> next) {
         if (eligible.size() < 2) {
             return;
@@ -346,7 +390,7 @@ public final class RouletteManager {
         }
     }
 
-    private RuleType pickRule(RuleType exclude, int eligibleCount) {
+    private RuleType pickRule(RuleType exclude, int eligibleCount, boolean allowGlobal) {
         List<RuleType> pool = new ArrayList<>();
         List<Double> weights = new ArrayList<>();
         for (RuleType r : RuleType.values()) {
@@ -358,6 +402,9 @@ public final class RouletteManager {
                 continue;
             }
             if (r.isTeam() && eligibleCount < 2) {
+                continue;
+            }
+            if (r.isGlobal() && (!allowGlobal || eligibleCount < 2)) {
                 continue;
             }
             pool.add(r);
@@ -449,6 +496,10 @@ public final class RouletteManager {
             name = Component.literal(rule.display()).withStyle(rule.textColor(), ChatFormatting.BOLD)
                     .append(Component.literal(" - " + describe(p, rule)).withStyle(ChatFormatting.WHITE))
                     .append(Component.literal("   " + formatTime(remaining)).withStyle(ChatFormatting.GRAY));
+            if (rule != RuleType.SHARED_HEALTH && !holders(RuleType.SHARED_HEALTH).isEmpty()) {
+                name = name.copy().append(Component.literal("  [Health linked]")
+                        .withStyle(RuleType.SHARED_HEALTH.textColor()));
+            }
         }
         bar.setName(name);
         McCompat.setBarColor(bar, warn ? "RED" : rule.barColor());
@@ -481,30 +532,42 @@ public final class RouletteManager {
                     + hearts(c.d("rules.block-tax.damage-hearts", 0.5));
             case ANTI_GRAVITY -> "Crouch to launch a nearby player "
                     + num(c.d("rules.anti-gravity.launch-height-blocks", 10)) + " blocks up";
-            case HOT_POTATO -> effects.isIt(p)
-                    ? "YOU ARE IT! Punch someone in " + effects.hotSecondsLeft() + "s"
-                    : "Someone is IT - dodge their punches";
+            case HOT_POTATO -> effects.isHotPotatoOver()
+                    ? "The potato exploded - event over until the next round"
+                    : effects.isIt(p)
+                    ? "GLOBAL: YOU ARE IT! Punch someone in " + effects.hotSecondsLeft() + "s"
+                    : "GLOBAL: one player is IT - first explosion ends it for everyone";
             case SWAP_PLACES -> "Take damage and you swap places with a random player";
-            case SHARED_HEALTH -> "Your health bar is shared with the other Shared Health players";
-            case LAVA_FLOOR -> "The block under your feet keeps turning to magma";
+            case SHARED_HEALTH -> "WORLD-LINK: everyone shares your one health bar (own rules stay)";
+            case MAGMA_FLOOR -> "Every block you stand on instantly turns to magma for "
+                    + num(c.i("rules.magma-floor.duration-ticks", 50) / 20.0) + "s";
             case INVENTORY_SWAP -> "Inventories rotate between players every "
                     + c.i("rules.inventory-swap.interval-seconds", 20) + "s";
             case DAMAGE_ROULETTE -> "Any damage you take lands on a random other player instead";
             case PACIFIST_PACT -> "Your punches do no damage, but launch you and your victim apart";
-            case PERSONAL_SPACE -> "Stay within " + num(c.d("rules.personal-space.radius-blocks", 4.0))
+            case PERSONAL_SPACE -> "Stay within " + num(c.d("rules.personal-space.radius-blocks", 10.0))
                     + " blocks of someone for " + num(c.d("rules.personal-space.delay-seconds", 2))
                     + "s and you both float away";
-            case MAGNET -> "Every " + c.i("rules.magnet.interval-seconds", 10)
-                    + "s you pull everyone " + num(c.d("rules.magnet.pull-blocks", 3.0)) + " blocks toward you";
+            case MAGNET -> "Every " + c.i("rules.magnet.interval-seconds", 5)
+                    + "s you pull players within " + num(c.d("rules.magnet.radius-blocks", 20.0))
+                    + " blocks " + num(c.d("rules.magnet.pull-blocks", 5.0)) + " blocks toward you";
             case PICKPOCKET_PUNCH -> "Your punches do no damage - they steal the item in your victim's hand";
             case BUTTERFINGERS -> "Take damage and you drop up to "
                     + c.i("rules.butterfingers.drop-count", 3) + " hotbar items";
             case EXPLOSIVE_MINING -> "Every " + c.i("rules.explosive-mining.blocks-per-explosion", 10)
                     + "th block you break "
                     + (c.b("rules.explosive-mining.harmless-launch-only", false)
-                    ? "triggers a harmless launch blast" : "spawns primed TNT");
-            case SUDDEN_DEATH -> "Only " + hearts(c.d("rules.sudden-death.max-hearts", 1.0))
-                    + " of health for " + c.i("rules.sudden-death.duration-seconds", 45) + "s";
+                    ? "triggers a harmless launch blast" : "spawns a charged creeper");
+            case BLINK_HICCUP -> "Finish eating and you blink "
+                    + c.i("rules.blink-hiccup.min-blocks", 5) + "-" + c.i("rules.blink-hiccup.max-blocks", 12)
+                    + " blocks in a random direction";
+            case SUDDEN_DEATH -> "GLOBAL: everyone drops to "
+                    + hearts(c.d("rules.sudden-death.max-hearts", 1.0))
+                    + " max health for " + c.i("rules.sudden-death.duration-seconds", 45) + "s";
+            case SUDDEN_BLINDNESS -> "GLOBAL: every " + c.i("rules.sudden-blindness.interval-seconds", 20)
+                    + "s everyone goes blind for " + c.i("rules.sudden-blindness.duration-seconds", 5) + "s";
+            case BUNGEE_LEASH -> "GLOBAL: stay within "
+                    + num(c.d("rules.bungee-leash.max-distance-blocks", 12.0)) + " blocks of each other or get yanked back";
         };
     }
 
@@ -564,7 +627,9 @@ public final class RouletteManager {
         if (!isEligible(p)) {
             return;
         }
-        RuleType r = pickRule(null, eligiblePlayers().size());
+        RuleType r = activeGlobal != null
+                ? activeGlobal
+                : pickRule(null, eligiblePlayers().size(), false); // late joiners never start a global event
         if (r == null) {
             return;
         }
