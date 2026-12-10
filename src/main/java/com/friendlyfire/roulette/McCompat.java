@@ -1,0 +1,176 @@
+package com.friendlyfire.roulette;
+
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.core.Holder;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
+import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerBossEvent;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.Permissions;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.world.BossEvent;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.List;
+
+/**
+ * Every call that touches a vanilla API whose name or signature has been changing between
+ * Minecraft versions lives here. If the build breaks after a Minecraft update, the fix
+ * is almost always in this one file.
+ */
+public final class McCompat {
+
+    private McCompat() {
+    }
+
+    // ------------------------------------------------------------------ players / levels
+
+    public static ServerLevel level(ServerPlayer p) {
+        return (ServerLevel) p.level();
+    }
+
+    public static List<ServerPlayer> players(MinecraftServer server) {
+        return server.getPlayerList().getPlayers();
+    }
+
+    public static String name(ServerPlayer p) {
+        return p.getName().getString();
+    }
+
+    // ------------------------------------------------------------------ messages
+
+    public static void title(ServerPlayer p, Component title, Component subtitle, int fadeIn, int stay, int fadeOut) {
+        p.connection.send(new ClientboundSetTitlesAnimationPacket(fadeIn, stay, fadeOut));
+        p.connection.send(new ClientboundSetSubtitleTextPacket(subtitle));
+        p.connection.send(new ClientboundSetTitleTextPacket(title));
+    }
+
+    public static void actionBar(ServerPlayer p, Component text) {
+        p.sendSystemMessage(text, true);
+    }
+
+    // ------------------------------------------------------------------ sounds (heard only by that player)
+
+    public static void sound(ServerPlayer p, SoundEvent event, float volume, float pitch) {
+        p.playNotifySound(event, net.minecraft.sounds.SoundSource.MASTER, volume, pitch);
+    }
+
+    public static void sound(ServerPlayer p, Holder<SoundEvent> event, float volume, float pitch) {
+        sound(p, event.value(), volume, pitch);
+    }
+
+    /** Sound heard by everybody near a spot. */
+    public static void worldSound(ServerLevel level, double x, double y, double z, SoundEvent event,
+                                  float volume, float pitch) {
+        level.playSound(null, x, y, z, event, net.minecraft.sounds.SoundSource.PLAYERS, volume, pitch);
+    }
+
+    // ------------------------------------------------------------------ world effects
+
+    public static void particles(ServerLevel level, ParticleOptions type, double x, double y, double z,
+                                 int count, double dx, double dy, double dz, double speed) {
+        level.sendParticles(type, x, y, z, count, dx, dy, dz, speed);
+    }
+
+    public static void explode(ServerLevel level, double x, double y, double z, float power, boolean breakBlocks) {
+        level.explode((Entity) null, x, y, z, power,
+                breakBlocks ? Level.ExplosionInteraction.BLOCK : Level.ExplosionInteraction.NONE);
+    }
+
+    public static boolean isSolid(BlockState state) {
+        return state.isSolid();
+    }
+
+    // ------------------------------------------------------------------ movement
+
+    /** Sets upward speed and tells the client (the old hurtMarked flag is gone in 26.x). */
+    public static void launch(ServerPlayer p, double verticalSpeed) {
+        Vec3 v = p.getDeltaMovement();
+        p.setDeltaMovement(v.x, verticalSpeed, v.z);
+        p.connection.send(new ClientboundSetEntityMotionPacket(p));
+    }
+
+    /** Teleport inside the player's current dimension. */
+    public static void teleportSameLevel(ServerPlayer p, double x, double y, double z, float yRot, float xRot) {
+        p.connection.teleport(x, y, z, yRot, xRot);
+    }
+
+    // ------------------------------------------------------------------ damage / health
+
+    public static boolean hurt(LivingEntity target, ServerLevel level, DamageSource source, float amount) {
+        return target.hurtServer(level, source, amount);
+    }
+
+    /**
+     * Magic damage that does NOT touch the victim's invulnerability frames.
+     * Non-lethal hits subtract health directly (absorption first); lethal hits go through the
+     * normal damage path so totems, death messages and the death event all behave.
+     */
+    public static void magicDamageKeepIFrames(ServerPlayer victim, float amount) {
+        ServerLevel level = level(victim);
+        float remaining = amount;
+        float absorption = victim.getAbsorptionAmount();
+        if (absorption > 0) {
+            float taken = Math.min(absorption, remaining);
+            victim.setAbsorptionAmount(absorption - taken);
+            remaining -= taken;
+        }
+        if (remaining <= 0) {
+            level.broadcastEntityEvent(victim, (byte) 2);
+            return;
+        }
+        float health = victim.getHealth();
+        if (health - remaining <= 0) {
+            victim.hurtServer(level, level.damageSources().magic(), Float.MAX_VALUE);
+        } else {
+            victim.setHealth(health - remaining);
+            level.broadcastEntityEvent(victim, (byte) 2); // hurt flash + sound
+        }
+    }
+
+    public static void kill(ServerPlayer p) {
+        ServerLevel level = level(p);
+        p.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE);
+    }
+
+    public static boolean hasRegenerationEffect(ServerPlayer p) {
+        return p.hasEffect(MobEffects.REGENERATION);
+    }
+
+    public static void setGlowing(ServerPlayer p, boolean glowing) {
+        p.setGlowingTag(glowing);
+    }
+
+    public static Identifier id(String path) {
+        return Identifier.fromNamespaceAndPath("friendly-fire-roulette", path);
+    }
+
+    // ------------------------------------------------------------------ boss bars
+
+    public static ServerBossEvent newBar(Component name, String color) {
+        return new ServerBossEvent(name, BossEvent.BossBarColor.valueOf(color), BossEvent.BossBarOverlay.PROGRESS);
+    }
+
+    public static void setBarColor(ServerBossEvent bar, String color) {
+        bar.setColor(BossEvent.BossBarColor.valueOf(color));
+    }
+
+    // ------------------------------------------------------------------ permissions
+
+    public static boolean hasGamemasterPermission(CommandSourceStack source) {
+        return source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER);
+    }
+}
