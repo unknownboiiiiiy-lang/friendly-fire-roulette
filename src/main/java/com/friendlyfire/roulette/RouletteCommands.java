@@ -112,11 +112,11 @@ public final class RouletteCommands {
         if (McCompat.hasGamemasterPermission(source)) {
             return true;
         }
-        if (!mode.equals("auto")) {
-            return false;
-        }
+        // The command tree is also built for ClientboundCommandsPacket when a player joins,
+        // where the source may have no server attached. Fall back to the manager's server and
+        // never dereference null.
         var server = source.getServer() != null ? source.getServer() : manager.server();
-        return server == null || !server.isDedicatedServer();
+        return mode.equals("auto") && server != null && !server.isDedicatedServer();
     }
 
     // ------------------------------------------------------------------ handlers

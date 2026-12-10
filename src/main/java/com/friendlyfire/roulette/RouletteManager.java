@@ -489,6 +489,22 @@ public final class RouletteManager {
             case LAVA_FLOOR -> "The block under your feet keeps turning to magma";
             case INVENTORY_SWAP -> "Inventories rotate between players every "
                     + c.i("rules.inventory-swap.interval-seconds", 20) + "s";
+            case DAMAGE_ROULETTE -> "Any damage you take lands on a random other player instead";
+            case PACIFIST_PACT -> "Your punches do no damage, but launch you and your victim apart";
+            case PERSONAL_SPACE -> "Stay within " + num(c.d("rules.personal-space.radius-blocks", 4.0))
+                    + " blocks of someone for " + num(c.d("rules.personal-space.delay-seconds", 2))
+                    + "s and you both float away";
+            case MAGNET -> "Every " + c.i("rules.magnet.interval-seconds", 10)
+                    + "s you pull everyone " + num(c.d("rules.magnet.pull-blocks", 3.0)) + " blocks toward you";
+            case PICKPOCKET_PUNCH -> "Your punches do no damage - they steal the item in your victim's hand";
+            case BUTTERFINGERS -> "Take damage and you drop up to "
+                    + c.i("rules.butterfingers.drop-count", 3) + " hotbar items";
+            case EXPLOSIVE_MINING -> "Every " + c.i("rules.explosive-mining.blocks-per-explosion", 10)
+                    + "th block you break "
+                    + (c.b("rules.explosive-mining.harmless-launch-only", false)
+                    ? "triggers a harmless launch blast" : "spawns primed TNT");
+            case SUDDEN_DEATH -> "Only " + hearts(c.d("rules.sudden-death.max-hearts", 1.0))
+                    + " of health for " + c.i("rules.sudden-death.duration-seconds", 45) + "s";
         };
     }
 

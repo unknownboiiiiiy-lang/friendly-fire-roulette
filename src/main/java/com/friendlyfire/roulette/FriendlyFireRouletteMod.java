@@ -7,8 +7,9 @@ import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Mob;
 import org.slf4j.Logger;
@@ -51,12 +52,8 @@ public final class FriendlyFireRouletteMod implements ModInitializer {
             if (!manager.isRunning()) {
                 return true;
             }
-            // Anti-Gravity: launched players ignore fall damage until they land
-            if (entity instanceof ServerPlayer p && source.is(DamageTypeTags.IS_FALL) && effects.hasFallImmunity(p)) {
-                return false;
-            }
-            // Glass Cannon: cancel and re-deal at the multiplied amount
-            return !effects.amplifyDamage(entity, source, amount);
+            // Fall immunity (Anti-Gravity), Pacifist shield, Damage Roulette, Glass Cannon
+            return effects.allowDamage(entity, source, amount);
         });
 
         ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamageTaken, damageTaken, blocked) -> {
@@ -82,11 +79,21 @@ public final class FriendlyFireRouletteMod implements ModInitializer {
                     || !(entity instanceof ServerPlayer victim)) {
                 return InteractionResult.PASS;
             }
-            if (effects.medicPunch(attacker, victim)) {
-                return InteractionResult.SUCCESS; // cancels the attack: it healed instead
+            // Medic heals, Pacifist launches, Pickpocket steals - all cancel the normal hit
+            if (effects.medicPunch(attacker, victim)
+                    || effects.pacifistPunch(attacker, victim)
+                    || effects.pickpocketPunch(attacker, victim)) {
+                return InteractionResult.SUCCESS;
             }
             effects.hotPotatoPunch(attacker, victim);
             return InteractionResult.PASS;
+        });
+
+        // ---- Explosive Mining (no mixin needed)
+        PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
+            if (manager.isRunning() && player instanceof ServerPlayer sp && level instanceof ServerLevel serverLevel) {
+                effects.onBlockBroken(sp, serverLevel, pos);
+            }
         });
 
         // ---- commands

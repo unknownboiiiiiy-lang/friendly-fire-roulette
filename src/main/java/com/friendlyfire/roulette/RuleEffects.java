@@ -9,6 +9,11 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -36,6 +41,7 @@ import java.util.stream.Collectors;
 public final class RuleEffects {
 
     private static final Identifier GLASS_ID = McCompat.id("glass_cannon");
+    private static final Identifier SUDDEN_ID = McCompat.id("sudden_death");
 
     private final RouletteConfig cfg;
     private final RouletteManager manager;
@@ -75,6 +81,32 @@ public final class RuleEffects {
     // Glass Cannon damage re-entry guard
     private boolean amplifying;
 
+    // Damage Roulette re-entry guard (stops two holders bouncing damage back and forth)
+    private boolean redirecting;
+
+    // Pacifist Pact / Pickpocket Punch
+    private record PairKey(UUID a, UUID b) {
+    }
+
+    private final Map<UUID, Long> pacifistReady = new HashMap<>();
+    private final Map<PairKey, Long> pickpocketReady = new HashMap<>();
+
+    // Personal Space: holder -> (other player -> tick they first came within range)
+    private final Map<UUID, Map<UUID, Long>> closeSince = new HashMap<>();
+
+    // Magnet
+    private final Map<UUID, Integer> magnetTimers = new HashMap<>();
+
+    // Butterfingers
+    private final Map<UUID, Long> butterReady = new HashMap<>();
+
+    // Explosive Mining
+    private final Map<UUID, Integer> blocksMined = new HashMap<>();
+
+    // Sudden Death: expiry tick per player, and players whose burst has already ended
+    private final Map<UUID, Long> suddenUntil = new HashMap<>();
+    private final Set<UUID> suddenDone = new HashSet<>();
+
     RuleEffects(RouletteConfig cfg, RouletteManager manager) {
         this.cfg = cfg;
         this.manager = manager;
@@ -96,6 +128,7 @@ public final class RuleEffects {
             for (ServerPlayer p : McCompat.players(manager.server())) {
                 McCompat.setGlowing(p, false);
                 clearGlass(p);
+                removeMaxHealth(p, SUDDEN_ID);
             }
         }
         hotIt = null;
@@ -108,6 +141,16 @@ public final class RuleEffects {
         sneaking.clear();
         noFall.clear();
         swapReady.clear();
+        pacifistReady.clear();
+        pickpocketReady.clear();
+        closeSince.clear();
+        magnetTimers.clear();
+        butterReady.clear();
+        blocksMined.clear();
+        suddenUntil.clear();
+        suddenDone.clear();
+        redirecting = false;
+        amplifying = false;
     }
 
     /** Called when a player is given a rule. */
@@ -116,6 +159,9 @@ public final class RuleEffects {
             case GLASS_CANNON -> applyGlass(p);
             case LAVA_FLOOR -> lavaTimers.put(p.getUUID(), cfg.i("rules.lava-floor.interval-seconds", 8));
             case VAMPIRIC -> lastHealth.put(p.getUUID(), p.getHealth());
+            case MAGNET -> magnetTimers.put(p.getUUID(), cfg.i("rules.magnet.interval-seconds", 10));
+            case EXPLOSIVE_MINING -> blocksMined.put(p.getUUID(), 0);
+            case SUDDEN_DEATH -> startSuddenDeath(p);
             default -> {
             }
         }
@@ -134,6 +180,14 @@ public final class RuleEffects {
             case SHARED_HEALTH -> poolLast.remove(p.getUUID());
             case LAVA_FLOOR -> lavaTimers.remove(p.getUUID());
             case VAMPIRIC -> lastHealth.remove(p.getUUID());
+            case MAGNET -> magnetTimers.remove(p.getUUID());
+            case EXPLOSIVE_MINING -> blocksMined.remove(p.getUUID());
+            case PERSONAL_SPACE -> closeSince.remove(p.getUUID());
+            case SUDDEN_DEATH -> {
+                removeMaxHealth(p, SUDDEN_ID);
+                suddenUntil.remove(p.getUUID());
+                suddenDone.remove(p.getUUID());
+            }
             case ANTI_GRAVITY -> sneaking.remove(p.getUUID());
             default -> {
             }
@@ -149,6 +203,14 @@ public final class RuleEffects {
         sneaking.remove(id);
         noFall.remove(id);
         swapReady.remove(id);
+        pacifistReady.remove(id);
+        pickpocketReady.keySet().removeIf(k -> k.a().equals(id) || k.b().equals(id));
+        closeSince.remove(id);
+        magnetTimers.remove(id);
+        butterReady.remove(id);
+        blocksMined.remove(id);
+        suddenUntil.remove(id);
+        suddenDone.remove(id);
         if (id.equals(hotIt)) {
             hotIt = null;
         }
@@ -172,6 +234,8 @@ public final class RuleEffects {
         pollSneaking();
         tickLanding();
         guardNaturalRegen();
+        tickPersonalSpace();
+        tickSuddenDeath();
     }
 
     /** Runs once per second while the roulette is running. */
@@ -179,6 +243,7 @@ public final class RuleEffects {
         tickHotPotato();
         tickLava();
         tickInventorySwap();
+        tickMagnet();
     }
 
     // ------------------------------------------------------------------ helpers
@@ -302,6 +367,12 @@ public final class RuleEffects {
             return;
         }
         ServerPlayer victim = targets.get(random.nextInt(targets.size()));
+        if (manager.has(victim, RuleType.DAMAGE_ROULETTE)) { // Damage Roulette bounces the tax too
+            ServerPlayer other = randomOther(victim);
+            if (other != null) {
+                victim = other;
+            }
+        }
         float dmg = (float) (cfg.d("rules.block-tax.damage-hearts", 0.5) * 2.0);
         // BUGFIX 1: never touches the victim's invulnerability frames (see McCompat).
         McCompat.magicDamageKeepIFrames(victim, dmg);
@@ -405,8 +476,13 @@ public final class RuleEffects {
 
     // ------------------------------------------------------------------ Swap Places
 
-    /** Call whenever a Swap Places holder actually took damage. */
+    /** Call whenever a player actually took damage (Swap Places, Butterfingers). */
     void onDamaged(ServerPlayer victim) {
+        swapOnDamage(victim);
+        butterfingers(victim);
+    }
+
+    private void swapOnDamage(ServerPlayer victim) {
         if (!manager.has(victim, RuleType.SWAP_PLACES)) {
             return;
         }
@@ -660,6 +736,359 @@ public final class RuleEffects {
                     Component.literal("Inventory Swap!").withStyle(ChatFormatting.DARK_AQUA, ChatFormatting.BOLD),
                     Component.literal("Check your new stuff").withStyle(ChatFormatting.WHITE),
                     4, 30, 8);
+        }
+    }
+
+    // ------------------------------------------------------------------ shared helpers for the newer rules
+
+    /** A random alive, eligible player in the same dimension, or null if there is nobody. */
+    private ServerPlayer randomOther(ServerPlayer p) {
+        ServerLevel level = McCompat.level(p);
+        List<ServerPlayer> others = aliveEligible().stream()
+                .filter(o -> o != p && McCompat.level(o) == level)
+                .collect(Collectors.toList());
+        return others.isEmpty() ? null : others.get(random.nextInt(others.size()));
+    }
+
+    /** Roughly how fast to push a player (blocks/tick) so they travel about this far with a small hop. */
+    private static double speedFor(double blocks) {
+        return blocks / 8.0;
+    }
+
+    private void setMaxHealth(ServerPlayer p, Identifier id, double targetMax) {
+        AttributeInstance inst = p.getAttribute(Attributes.MAX_HEALTH);
+        if (inst == null) {
+            return;
+        }
+        inst.removeModifier(id);
+        inst.addTransientModifier(new AttributeModifier(id, targetMax - inst.getBaseValue(),
+                AttributeModifier.Operation.ADD_VALUE));
+        if (p.getHealth() > p.getMaxHealth()) {
+            p.setHealth(p.getMaxHealth());
+        }
+    }
+
+    private void removeMaxHealth(ServerPlayer p, Identifier id) {
+        AttributeInstance inst = p.getAttribute(Attributes.MAX_HEALTH);
+        if (inst != null) {
+            inst.removeModifier(id);
+            if (p.getHealth() > p.getMaxHealth()) {
+                p.setHealth(p.getMaxHealth());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ damage filter
+
+    /**
+     * Single entry point for Fabric's ALLOW_DAMAGE. Order: fall immunity, Pacifist Pact shield,
+     * Damage Roulette redirect, Glass Cannon amplification.
+     *
+     * @return false to cancel the original damage
+     */
+    boolean allowDamage(LivingEntity entity, DamageSource source, float amount) {
+        if (entity instanceof ServerPlayer p) {
+            if (source.is(DamageTypeTags.IS_FALL) && hasFallImmunity(p)) {
+                return false;
+            }
+            if (source.getEntity() instanceof ServerPlayer attacker && attacker != p
+                    && manager.has(p, RuleType.PACIFIST_PACT)) {
+                return false; // Pacifist Pact: no PvP damage taken
+            }
+            if (redirectDamage(p, source, amount)) {
+                return false;
+            }
+        }
+        return !amplifyDamage(entity, source, amount);
+    }
+
+    // ------------------------------------------------------------------ Damage Roulette
+
+    /**
+     * Damage Roulette: damage aimed at the holder lands on a random other player instead.
+     * Void damage and /kill (bypasses-invulnerability) are not redirected. With nobody else around
+     * the holder takes the damage normally. The guard stops redirected damage from being
+     * redirected again, so two holders can't ping-pong a hit forever.
+     */
+    private boolean redirectDamage(ServerPlayer victim, DamageSource source, float amount) {
+        if (redirecting || !manager.has(victim, RuleType.DAMAGE_ROULETTE)
+                || source.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
+            return false;
+        }
+        ServerPlayer target = randomOther(victim);
+        if (target == null) {
+            return false;
+        }
+        redirecting = true;
+        try {
+            McCompat.hurt(target, McCompat.level(target), source, amount);
+        } finally {
+            redirecting = false;
+        }
+        McCompat.actionBar(victim, Component.literal("Your damage went to " + McCompat.name(target) + "!")
+                .withStyle(ChatFormatting.DARK_PURPLE));
+        return true;
+    }
+
+    // ------------------------------------------------------------------ Pacifist Pact
+
+    /** @return true if the punch must be cancelled (deals 0 damage). */
+    boolean pacifistPunch(ServerPlayer attacker, ServerPlayer victim) {
+        if (!manager.has(attacker, RuleType.PACIFIST_PACT) || !victim.isAlive() || victim.isSpectator()) {
+            return false;
+        }
+        long now = manager.tickCount();
+        if (now < pacifistReady.getOrDefault(attacker.getUUID(), 0L)) {
+            return true; // still no damage, just no extra launch
+        }
+        pacifistReady.put(attacker.getUUID(), now + (long) (cfg.d("rules.pacifist-pact.cooldown-seconds", 0.5) * 20.0));
+
+        // Direction pointing from the victim toward the attacker.
+        double dx = attacker.getX() - victim.getX();
+        double dz = attacker.getZ() - victim.getZ();
+        double len = Math.sqrt(dx * dx + dz * dz);
+        if (len < 1.0E-3) {
+            Vec3 look = attacker.getLookAngle();
+            dx = -look.x;
+            dz = -look.z;
+            len = Math.sqrt(dx * dx + dz * dz);
+        }
+        if (len < 1.0E-3) {
+            dx = 1.0;
+            dz = 0.0;
+            len = 1.0;
+        }
+        dx /= len;
+        dz /= len;
+
+        double speed = speedFor(cfg.d("rules.pacifist-pact.knockback-blocks", 6.0));
+        double hop = cfg.d("rules.pacifist-pact.hop-speed", 0.4);
+        McCompat.setMotion(attacker, dx * speed, hop, dz * speed);
+        McCompat.setMotion(victim, -dx * speed, hop, -dz * speed);
+
+        ServerLevel level = McCompat.level(attacker);
+        McCompat.worldSound(level, victim.getX(), victim.getY(), victim.getZ(), SoundEvents.ENDERMAN_TELEPORT, 1f, 1.4f);
+        McCompat.particles(level, ParticleTypes.CLOUD, victim.getX(), victim.getY() + 1, victim.getZ(),
+                12, 0.3, 0.3, 0.3, 0.05);
+        return true;
+    }
+
+    // ------------------------------------------------------------------ Personal Space
+
+    /** Checked 4 times a second. Close for longer than the delay = both players levitate. */
+    private void tickPersonalSpace() {
+        if (manager.tickCount() % 5 != 0) {
+            return;
+        }
+        List<ServerPlayer> holders = manager.holders(RuleType.PERSONAL_SPACE);
+        Set<UUID> holderIds = holders.stream().map(ServerPlayer::getUUID).collect(Collectors.toSet());
+        closeSince.keySet().retainAll(holderIds);
+        if (holders.isEmpty()) {
+            return;
+        }
+        double radius = cfg.d("rules.personal-space.radius-blocks", 4.0);
+        double r2 = radius * radius;
+        long delay = (long) (cfg.d("rules.personal-space.delay-seconds", 2) * 20.0);
+        int levTicks = Math.max(1, cfg.i("rules.personal-space.levitation-seconds", 2)) * 20;
+        int amp = Math.max(0, cfg.i("rules.personal-space.levitation-amplifier", 1));
+        long now = manager.tickCount();
+        List<ServerPlayer> everyone = aliveEligible();
+
+        for (ServerPlayer h : holders) {
+            Map<UUID, Long> map = closeSince.computeIfAbsent(h.getUUID(), k -> new HashMap<>());
+            Set<UUID> near = new HashSet<>();
+            for (ServerPlayer o : everyone) {
+                if (o == h || McCompat.level(o) != McCompat.level(h) || h.distanceToSqr(o) > r2) {
+                    continue;
+                }
+                near.add(o.getUUID());
+                long since = map.computeIfAbsent(o.getUUID(), k -> now);
+                if (now - since >= delay) {
+                    McCompat.levitate(h, levTicks, amp); // refreshed while they stay close
+                    McCompat.levitate(o, levTicks, amp);
+                }
+            }
+            map.keySet().retainAll(near);
+        }
+    }
+
+    // ------------------------------------------------------------------ Magnet
+
+    private void tickMagnet() {
+        int interval = Math.max(1, cfg.i("rules.magnet.interval-seconds", 10));
+        for (ServerPlayer m : manager.holders(RuleType.MAGNET)) {
+            int t = magnetTimers.getOrDefault(m.getUUID(), interval) - 1;
+            if (t <= 0) {
+                pull(m);
+                t = interval;
+            }
+            magnetTimers.put(m.getUUID(), t);
+        }
+    }
+
+    private void pull(ServerPlayer magnet) {
+        ServerLevel level = McCompat.level(magnet);
+        double pullBlocks = cfg.d("rules.magnet.pull-blocks", 3.0);
+        McCompat.worldSound(level, magnet.getX(), magnet.getY(), magnet.getZ(), SoundEvents.ENDERMAN_TELEPORT, 1f, 0.5f);
+        McCompat.particles(level, ParticleTypes.PORTAL, magnet.getX(), magnet.getY() + 1, magnet.getZ(),
+                40, 0.5, 0.8, 0.5, 0.5);
+        McCompat.actionBar(magnet, Component.literal("Magnet pulse!").withStyle(ChatFormatting.DARK_BLUE));
+
+        for (ServerPlayer o : aliveEligible()) {
+            if (o == magnet || McCompat.level(o) != level) {
+                continue;
+            }
+            double dx = magnet.getX() - o.getX();
+            double dz = magnet.getZ() - o.getZ();
+            double dist = Math.sqrt(dx * dx + dz * dz);
+            // never pull someone past the magnet
+            double blocks = Math.min(pullBlocks, dist - 1.0);
+            if (blocks < 0.25) {
+                continue;
+            }
+            double speed = speedFor(blocks);
+            double vy = o.onGround() ? 0.2 : o.getDeltaMovement().y;
+            McCompat.setMotion(o, dx / dist * speed, vy, dz / dist * speed);
+            McCompat.particles(level, ParticleTypes.PORTAL, o.getX(), o.getY() + 1, o.getZ(), 20, 0.3, 0.5, 0.3, 0.3);
+            McCompat.actionBar(o, Component.literal("Pulled by " + McCompat.name(magnet) + "!")
+                    .withStyle(ChatFormatting.DARK_BLUE));
+        }
+    }
+
+    // ------------------------------------------------------------------ Pickpocket Punch
+
+    /** @return true if the punch must be cancelled (deals 0 damage). */
+    boolean pickpocketPunch(ServerPlayer thief, ServerPlayer victim) {
+        if (!manager.has(thief, RuleType.PICKPOCKET_PUNCH) || !victim.isAlive() || victim.isSpectator()) {
+            return false;
+        }
+        long now = manager.tickCount();
+        PairKey key = new PairKey(thief.getUUID(), victim.getUUID());
+        if (now < pickpocketReady.getOrDefault(key, 0L)) {
+            return true;
+        }
+        ItemStack held = victim.getMainHandItem();
+        if (held.isEmpty()) {
+            McCompat.actionBar(thief, Component.literal("Nothing in " + McCompat.name(victim) + "'s hand")
+                    .withStyle(ChatFormatting.GRAY));
+            return true;
+        }
+        pickpocketReady.put(key, now + (long) (cfg.d("rules.pickpocket-punch.cooldown-seconds", 2) * 20.0));
+
+        Component itemName = held.getHoverName();
+        ItemStack stolen = held.copy();
+        victim.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        if (thief.getMainHandItem().isEmpty()) {
+            thief.setItemInHand(InteractionHand.MAIN_HAND, stolen);
+        } else if (!thief.getInventory().add(stolen)) {
+            // inventory full: whatever didn't fit lands at the thief's feet
+            McCompat.dropItem(McCompat.level(thief), thief.getX(), thief.getY() + 0.5, thief.getZ(), stolen, 20);
+        }
+        McCompat.sound(thief, SoundEvents.ENDERMAN_TELEPORT, 0.6f, 1.8f);
+        McCompat.actionBar(thief, Component.literal("Stole ").withStyle(ChatFormatting.GREEN)
+                .append(itemName).append(Component.literal(" from " + McCompat.name(victim) + "!")));
+        McCompat.actionBar(victim, Component.literal(McCompat.name(thief) + " stole your ")
+                .withStyle(ChatFormatting.RED).append(itemName));
+        return true;
+    }
+
+    // ------------------------------------------------------------------ Butterfingers
+
+    private void butterfingers(ServerPlayer p) {
+        if (!manager.has(p, RuleType.BUTTERFINGERS)) {
+            return;
+        }
+        long now = manager.tickCount();
+        if (now < butterReady.getOrDefault(p.getUUID(), 0L)) {
+            return;
+        }
+        butterReady.put(p.getUUID(), now + (long) (cfg.d("rules.butterfingers.cooldown-seconds", 1) * 20.0));
+
+        List<Integer> slots = new ArrayList<>();
+        for (int i = 0; i < 9; i++) { // hotbar
+            if (!p.getInventory().getItem(i).isEmpty()) {
+                slots.add(i);
+            }
+        }
+        if (slots.isEmpty()) {
+            return;
+        }
+        Collections.shuffle(slots, random);
+        int count = Math.min(Math.max(0, cfg.i("rules.butterfingers.drop-count", 3)), slots.size());
+        int delay = Math.max(0, cfg.i("rules.butterfingers.pickup-delay-ticks", 30));
+        ServerLevel level = McCompat.level(p);
+        for (int k = 0; k < count; k++) {
+            int slot = slots.get(k);
+            ItemStack stack = p.getInventory().getItem(slot).copy();
+            p.getInventory().setItem(slot, ItemStack.EMPTY);
+            McCompat.dropItem(level, p.getX(), p.getEyeY() - 0.3, p.getZ(), stack, delay);
+        }
+        if (count > 0) {
+            McCompat.actionBar(p, Component.literal("Butterfingers! Dropped " + count + " item" + (count == 1 ? "" : "s"))
+                    .withStyle(ChatFormatting.GOLD));
+        }
+    }
+
+    // ------------------------------------------------------------------ Explosive Mining
+
+    /** Called from PlayerBlockBreakEvents.AFTER. */
+    void onBlockBroken(ServerPlayer p, ServerLevel level, BlockPos pos) {
+        if (!manager.has(p, RuleType.EXPLOSIVE_MINING)) {
+            return;
+        }
+        int needed = Math.max(1, cfg.i("rules.explosive-mining.blocks-per-explosion", 10));
+        int count = blocksMined.merge(p.getUUID(), 1, Integer::sum);
+        if (count < needed) {
+            return;
+        }
+        blocksMined.put(p.getUUID(), 0);
+
+        double x = pos.getX() + 0.5;
+        double y = pos.getY() + 0.5;
+        double z = pos.getZ() + 0.5;
+        if (cfg.b("rules.explosive-mining.harmless-launch-only", false)) {
+            // block-safe knockback blast: hurts/launches entities but never breaks blocks
+            McCompat.explode(level, x, y, z, (float) cfg.d("rules.explosive-mining.explosion-power", 3.0), false);
+        } else {
+            McCompat.spawnTnt(level, x, y, z, Math.max(1, cfg.i("rules.explosive-mining.fuse-ticks", 40)), p);
+        }
+        McCompat.actionBar(p, Component.literal("Block #" + needed + " - boom!").withStyle(ChatFormatting.RED));
+    }
+
+    // ------------------------------------------------------------------ Sudden Death
+
+    private void startSuddenDeath(ServerPlayer p) {
+        UUID id = p.getUUID();
+        if (suddenDone.contains(id)) {
+            return; // the burst already ended; a respawn must not restart it
+        }
+        // putIfAbsent: re-activation after a respawn keeps the original countdown
+        suddenUntil.putIfAbsent(id, manager.tickCount() + (long) (cfg.d("rules.sudden-death.duration-seconds", 45) * 20.0));
+        setMaxHealth(p, SUDDEN_ID, cfg.d("rules.sudden-death.max-hearts", 1.0) * 2.0);
+    }
+
+    /** Restores normal max health when the time is up, even if the roulette hasn't rotated yet. */
+    private void tickSuddenDeath() {
+        if (suddenUntil.isEmpty()) {
+            return;
+        }
+        long now = manager.tickCount();
+        List<UUID> expired = new ArrayList<>();
+        for (Map.Entry<UUID, Long> e : suddenUntil.entrySet()) {
+            if (now >= e.getValue()) {
+                expired.add(e.getKey());
+            }
+        }
+        for (UUID id : expired) {
+            suddenUntil.remove(id);
+            suddenDone.add(id);
+            ServerPlayer p = manager.player(id);
+            if (p != null) {
+                removeMaxHealth(p, SUDDEN_ID);
+                McCompat.actionBar(p, Component.literal("Sudden Death over - max health restored")
+                        .withStyle(ChatFormatting.GREEN));
+                McCompat.sound(p, SoundEvents.NOTE_BLOCK_PLING, 1f, 1.5f);
+            }
         }
     }
 

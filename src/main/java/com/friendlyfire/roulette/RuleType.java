@@ -14,7 +14,15 @@ public enum RuleType {
     SWAP_PLACES("swap-places", "Swap Places", ChatFormatting.LIGHT_PURPLE, "PINK", false),
     SHARED_HEALTH("shared-health", "Shared Health Pool", ChatFormatting.DARK_GREEN, "GREEN", true),
     LAVA_FLOOR("lava-floor", "Lava Floor Pulse", ChatFormatting.YELLOW, "YELLOW", false),
-    INVENTORY_SWAP("inventory-swap", "Inventory Swap", ChatFormatting.DARK_AQUA, "BLUE", true);
+    INVENTORY_SWAP("inventory-swap", "Inventory Swap", ChatFormatting.DARK_AQUA, "BLUE", true),
+    DAMAGE_ROULETTE("damage-roulette", "Damage Roulette", ChatFormatting.DARK_PURPLE, "PURPLE", false),
+    PACIFIST_PACT("pacifist-pact", "Pacifist Pact", ChatFormatting.WHITE, "WHITE", false),
+    PERSONAL_SPACE("personal-space", "Personal Space", ChatFormatting.GRAY, "WHITE", false),
+    MAGNET("magnet", "Magnet", ChatFormatting.DARK_BLUE, "BLUE", false),
+    PICKPOCKET_PUNCH("pickpocket-punch", "Pickpocket Punch", ChatFormatting.DARK_GRAY, "PURPLE", false),
+    BUTTERFINGERS("butterfingers", "Butterfingers", ChatFormatting.GOLD, "YELLOW", false),
+    EXPLOSIVE_MINING("explosive-mining", "Explosive Mining", ChatFormatting.RED, "PINK", false),
+    SUDDEN_DEATH("sudden-death", "Sudden Death", ChatFormatting.DARK_RED, "RED", false);
 
     private final String id;
     private final String display;

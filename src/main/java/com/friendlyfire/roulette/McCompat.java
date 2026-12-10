@@ -3,7 +3,6 @@ package com.friendlyfire.roulette;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.Holder;
 import net.minecraft.core.particles.ParticleOptions;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
@@ -20,9 +19,13 @@ import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.BossEvent;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.item.PrimedTnt;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -69,15 +72,12 @@ public final class McCompat {
     // ------------------------------------------------------------------ sounds (heard only by that player)
 
     public static void sound(ServerPlayer p, SoundEvent event, float volume, float pitch) {
-        sound(p, BuiltInRegistries.SOUND_EVENT.wrapAsHolder(event), volume, pitch);
+        sound(p, Holder.direct(event), volume, pitch);
     }
 
     public static void sound(ServerPlayer p, Holder<SoundEvent> event, float volume, float pitch) {
-        p.connection.send(new ClientboundSoundPacket(
-                event,
-                SoundSource.MASTER,
-                p.getX(), p.getY(), p.getZ(),
-                volume, pitch, p.getRandom().nextLong()));
+        p.connection.send(new ClientboundSoundPacket(event, SoundSource.MASTER,
+                p.getX(), p.getY(), p.getZ(), volume, pitch, p.getRandom().nextLong()));
     }
 
     /** Sound heard by everybody near a spot. */
@@ -109,6 +109,35 @@ public final class McCompat {
         Vec3 v = p.getDeltaMovement();
         p.setDeltaMovement(v.x, verticalSpeed, v.z);
         p.connection.send(new ClientboundSetEntityMotionPacket(p));
+    }
+
+    /** Sets the full velocity and tells the client. */
+    public static void setMotion(ServerPlayer p, double x, double y, double z) {
+        p.setDeltaMovement(x, y, z);
+        p.connection.send(new ClientboundSetEntityMotionPacket(p));
+    }
+
+    public static void levitate(ServerPlayer p, int ticks, int amplifier) {
+        p.addEffect(new MobEffectInstance(MobEffects.LEVITATION, ticks, amplifier, false, true));
+    }
+
+    // ------------------------------------------------------------------ items / entities
+
+    /** Drops a stack as an item entity with a pickup delay and a small random toss. */
+    public static void dropItem(ServerLevel level, double x, double y, double z, ItemStack stack, int pickupDelay) {
+        if (stack.isEmpty()) {
+            return;
+        }
+        ItemEntity item = new ItemEntity(level, x, y, z, stack);
+        item.setPickUpDelay(pickupDelay);
+        item.setDeltaMovement((Math.random() - 0.5) * 0.2, 0.2, (Math.random() - 0.5) * 0.2);
+        level.addFreshEntity(item);
+    }
+
+    public static void spawnTnt(ServerLevel level, double x, double y, double z, int fuseTicks, LivingEntity owner) {
+        PrimedTnt tnt = new PrimedTnt(level, x, y, z, owner);
+        tnt.setFuse(fuseTicks);
+        level.addFreshEntity(tnt);
     }
 
     /** Teleport inside the player's current dimension. */
@@ -169,7 +198,8 @@ public final class McCompat {
     // ------------------------------------------------------------------ boss bars
 
     public static ServerBossEvent newBar(Component name, String color) {
-        return new ServerBossEvent(UUID.randomUUID(), name, BossEvent.BossBarColor.valueOf(color), BossEvent.BossBarOverlay.PROGRESS);
+        return new ServerBossEvent(UUID.randomUUID(), name, BossEvent.BossBarColor.valueOf(color),
+                BossEvent.BossBarOverlay.PROGRESS);
     }
 
     public static void setBarColor(ServerBossEvent bar, String color) {

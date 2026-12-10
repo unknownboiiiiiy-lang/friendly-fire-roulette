@@ -48,7 +48,23 @@ public final class RouletteConfig {
                 "lava-floor": {
                   "enabled": true, "weight": 1, "interval-seconds": 8, "duration-ticks": 50, "warn-ticks": 15
                 },
-                "inventory-swap": { "enabled": true, "weight": 1, "interval-seconds": 20 }
+                "inventory-swap": { "enabled": true, "weight": 1, "interval-seconds": 20 },
+                "damage-roulette": { "enabled": true, "weight": 1 },
+                "pacifist-pact": { "enabled": true, "weight": 1, "knockback-blocks": 6.0, "hop-speed": 0.4, "cooldown-seconds": 0.5 },
+                "personal-space": {
+                  "enabled": true, "weight": 1, "radius-blocks": 4.0, "delay-seconds": 2,
+                  "levitation-seconds": 2, "levitation-amplifier": 1
+                },
+                "magnet": { "enabled": true, "weight": 1, "interval-seconds": 10, "pull-blocks": 3.0 },
+                "pickpocket-punch": { "enabled": true, "weight": 1, "cooldown-seconds": 2 },
+                "butterfingers": {
+                  "enabled": true, "weight": 1, "drop-count": 3, "cooldown-seconds": 1, "pickup-delay-ticks": 30
+                },
+                "explosive-mining": {
+                  "enabled": true, "weight": 1, "blocks-per-explosion": 10, "fuse-ticks": 40,
+                  "harmless-launch-only": false, "explosion-power": 3.0
+                },
+                "sudden-death": { "enabled": true, "weight": 1, "max-hearts": 1.0, "duration-seconds": 45 }
               }
             }
             """;
