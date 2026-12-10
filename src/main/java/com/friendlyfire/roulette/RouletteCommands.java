@@ -27,7 +27,7 @@ public final class RouletteCommands {
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher, RouletteManager manager,
                                 RouletteConfig config) {
         dispatcher.register(Commands.literal("roulette")
-                .requires(source -> allowed(source, config))
+                .requires(source -> allowed(source, config, manager))
                 .executes(ctx -> {
                     info(ctx, "Usage: /roulette <start|stop|skip|timer <time>|set <rule> [player]|status|reload>");
                     return 1;
@@ -104,7 +104,7 @@ public final class RouletteCommands {
      * "ops"      = operators only
      * "everyone" = anybody
      */
-    private static boolean allowed(CommandSourceStack source, RouletteConfig config) {
+    private static boolean allowed(CommandSourceStack source, RouletteConfig config, RouletteManager manager) {
         String mode = config.s("command-access", "auto").toLowerCase(Locale.ROOT);
         if (mode.equals("everyone")) {
             return true;
@@ -112,7 +112,11 @@ public final class RouletteCommands {
         if (McCompat.hasGamemasterPermission(source)) {
             return true;
         }
-        return mode.equals("auto") && !source.getServer().isDedicatedServer();
+        if (!mode.equals("auto")) {
+            return false;
+        }
+        var server = source.getServer() != null ? source.getServer() : manager.server();
+        return server == null || !server.isDedicatedServer();
     }
 
     // ------------------------------------------------------------------ handlers
