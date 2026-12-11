@@ -22,6 +22,7 @@ public enum RuleType {
     EXPLOSIVE_MINING("explosive-mining", "Explosive Mining", ChatFormatting.RED, "PINK", false, false, false),
     BLINK_HICCUP("blink-hiccup", "Blink Hiccup", ChatFormatting.LIGHT_PURPLE, "PINK", false, false, false),
     CLUMSY_HANDS("clumsy-hands", "Clumsy Hands", ChatFormatting.YELLOW, "YELLOW", false, false, false),
+    PINATA("pinata", "Pinata", ChatFormatting.LIGHT_PURPLE, "PINK", false, false, false),
 
     // ---- world-link rules: ONE player rolls it, EVERYONE is affected, and everybody keeps their
     //      own personal rule (these are not global events)
@@ -31,12 +32,15 @@ public enum RuleType {
     ANVIL_RAIN("anvil-rain", "Anvil Rain", ChatFormatting.GRAY, "WHITE", false, false, true),
     MOB_FRENZY("mob-frenzy", "Mob Frenzy", ChatFormatting.DARK_GREEN, "GREEN", false, false, true),
     MYSTERY_DROPS("mystery-drops", "Mystery Drops", ChatFormatting.LIGHT_PURPLE, "PINK", false, false, true),
+    FATTY("fatty", "Fatty", ChatFormatting.GOLD, "YELLOW", false, false, true),
+    REVERSE_KNOCKBACK("reverse-knockback", "Reverse Knockback", ChatFormatting.DARK_AQUA, "BLUE", false, false, true),
 
     // ---- global events: if anyone rolls one, it takes over the whole round for every player
     HOT_POTATO("hot-potato", "Hot Potato", ChatFormatting.RED, "RED", false, true, false),
     SUDDEN_DEATH("sudden-death", "Sudden Death", ChatFormatting.DARK_RED, "RED", false, true, false),
     SUDDEN_BLINDNESS("sudden-blindness", "Sudden Blindness", ChatFormatting.DARK_GRAY, "PURPLE", false, true, false),
-    BUNGEE_LEASH("bungee-leash", "Bungee Leash", ChatFormatting.AQUA, "BLUE", false, true, false);
+    BUNGEE_LEASH("bungee-leash", "Bungee Leash", ChatFormatting.AQUA, "BLUE", false, true, false),
+    SMALL("small", "Small", ChatFormatting.GREEN, "GREEN", false, true, false);
 
     private final String id;
     private final String display;

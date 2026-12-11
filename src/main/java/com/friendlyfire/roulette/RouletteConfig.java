@@ -67,7 +67,11 @@ public final class RouletteConfig {
                 "sudden-blindness": { "enabled": true, "weight": 1, "interval-seconds": 10, "duration-seconds": 10 },
                 "anvil-rain": { "enabled": true, "weight": 1, "min-interval-seconds": 5, "max-interval-seconds": 20, "drop-height": 12 },
                 "mob-frenzy": { "enabled": true, "weight": 1, "radius-blocks": 50.0, "speed-amplifier": 9, "effect-ticks": 40, "check-ticks": 10 },
-                "clumsy-hands": { "enabled": true, "weight": 1, "interval-seconds": 20, "fling-blocks": 5.0, "pickup-delay-ticks": 30 },
+                "clumsy-hands": { "enabled": true, "weight": 1, "min-interval-seconds": 5, "max-interval-seconds": 20, "fling-blocks": 5.0, "pickup-delay-ticks": 30 },
+                "pinata": { "enabled": true, "weight": 1, "drop-count": 4, "cooldown-seconds": 1.0, "pickup-delay-ticks": 20 },
+                "fatty": { "enabled": true, "weight": 1 },
+                "reverse-knockback": { "enabled": true, "weight": 1, "pull-strength": 0.6, "hop": 0.2 },
+                "small": { "enabled": true, "weight": 1, "scale": 0.4 },
                 "mystery-drops": { "enabled": true, "weight": 1 },
                 "bungee-leash": { "enabled": true, "weight": 1, "max-distance-blocks": 12.0, "check-ticks": 2 }
               }

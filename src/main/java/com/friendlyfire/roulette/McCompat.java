@@ -136,6 +136,28 @@ public final class McCompat {
         p.connection.send(new ClientboundSetEntityMotionPacket(p));
     }
 
+    /** Pushes any living entity: players get a velocity packet, mobs just get the new motion. */
+    public static void pushEntity(LivingEntity e, double x, double y, double z) {
+        if (e instanceof ServerPlayer sp) {
+            setMotion(sp, x, y, z);
+        } else {
+            e.setDeltaMovement(x, y, z);
+            e.hasImpulse = true;
+        }
+    }
+
+    /** Spawns an item that flies out with the given velocity. */
+    public static void tossItem(ServerLevel level, double x, double y, double z, ItemStack stack,
+                                double vx, double vy, double vz, int pickupDelay) {
+        if (stack.isEmpty()) {
+            return;
+        }
+        ItemEntity item = new ItemEntity(level, x, y, z, stack);
+        item.setPickUpDelay(pickupDelay);
+        item.setDeltaMovement(vx, vy, vz);
+        level.addFreshEntity(item);
+    }
+
     public static void levitate(ServerPlayer p, int ticks, int amplifier) {
         p.addEffect(new MobEffectInstance(MobEffects.LEVITATION, ticks, amplifier, false, true));
     }

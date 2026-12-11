@@ -215,6 +215,7 @@ public final class RouletteManager {
         int count = 0;
         if (rule.isGlobal()) {
             // a global event always takes over the whole round, whoever it was aimed at
+            effects.beginRound();
             activeGlobal = rule;
             targets = eligiblePlayers();
         }
@@ -309,6 +310,7 @@ public final class RouletteManager {
         boolean avoid = config.b("avoid-repeats", true);
         boolean allowGlobal = eligible.size() >= 2; // global events need company
 
+        effects.beginRound();
         activeGlobal = null;
 
         Map<UUID, RuleType> next = new HashMap<>();
@@ -385,6 +387,8 @@ public final class RouletteManager {
             case ANVIL_RAIN -> "anvils will fall on everyone at random moments!";
             case MOB_FRENZY -> "every hostile mob near you is hyper-fast this round!";
             case MYSTERY_DROPS -> "every block anyone breaks drops a random block!";
+            case FATTY -> "nobody can jump this round - find the stairs!";
+            case REVERSE_KNOCKBACK -> "hits pull victims toward the attacker this round!";
             default -> "it affects everyone this round!";
         };
     }
@@ -396,6 +400,8 @@ public final class RouletteManager {
             case ANVIL_RAIN -> "[Anvil Rain]";
             case MOB_FRENZY -> "[Mob Frenzy]";
             case MYSTERY_DROPS -> "[Mystery Drops]";
+            case FATTY -> "[Fatty]";
+            case REVERSE_KNOCKBACK -> "[Reverse KB]";
             default -> "[linked]";
         };
     }
@@ -576,9 +582,11 @@ public final class RouletteManager {
                     + hearts(c.d("rules.block-tax.damage-hearts", 0.5));
             case ANTI_GRAVITY -> "Crouch to launch a nearby player "
                     + num(c.d("rules.anti-gravity.launch-height-blocks", 10)) + " blocks up";
-            case HOT_POTATO -> effects.isIt(p)
+            case HOT_POTATO -> effects.isHotPotatoOver()
+                    ? "The potato exploded - event over until the next round"
+                    : effects.isIt(p)
                     ? "GLOBAL: YOU ARE IT! Punch someone in " + effects.hotSecondsLeft() + "s"
-                    : "GLOBAL: someone is IT - dodge their punches (a new potato follows every explosion)";
+                    : "GLOBAL: one player is IT - the first explosion ends it for everyone";
             case SWAP_PLACES -> "Take damage and you swap places with a random player";
             case SHARED_HEALTH -> "WORLD-LINK: everyone shares your one health bar (own rules stay)";
             case MAGMA_FLOOR -> "Blocks you stand on turn to magma after "
@@ -591,8 +599,13 @@ public final class RouletteManager {
             case MOB_FRENZY -> "WORLD-LINK: hostile mobs within "
                     + num(c.d("rules.mob-frenzy.radius-blocks", 50.0)) + " blocks get Speed "
                     + (c.i("rules.mob-frenzy.speed-amplifier", 9) + 1);
-            case CLUMSY_HANDS -> "Every " + c.i("rules.clumsy-hands.interval-seconds", 20)
-                    + "s you fling whatever you're holding";
+            case CLUMSY_HANDS -> "Every " + c.i("rules.clumsy-hands.min-interval-seconds", 5) + "-"
+                    + c.i("rules.clumsy-hands.max-interval-seconds", 20) + "s (random) you fling whatever you're holding";
+            case PINATA -> "Whenever you take damage you burst out "
+                    + c.i("rules.pinata.drop-count", 4) + " random blocks";
+            case FATTY -> "WORLD-LINK: nobody can jump - use stairs and slabs";
+            case REVERSE_KNOCKBACK -> "WORLD-LINK: hits pull the victim toward the attacker instead of pushing them away";
+            case SMALL -> "GLOBAL: everyone shrinks to " + num(c.d("rules.small.scale", 0.4)) + "x size";
             case MYSTERY_DROPS -> "WORLD-LINK: every block anyone breaks drops a random block";
             case DAMAGE_ROULETTE -> "Any damage you take lands on a random other player instead";
             case PACIFIST_PACT -> "Your punches do no damage, but launch you and your victim apart";

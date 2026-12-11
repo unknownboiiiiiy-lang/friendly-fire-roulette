@@ -2,6 +2,7 @@ package com.friendlyfire.roulette;
 
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -14,6 +15,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -42,12 +44,15 @@ public final class RuleEffects {
 
     private static final Identifier GLASS_ID = McCompat.id("glass_cannon");
     private static final Identifier SUDDEN_ID = McCompat.id("sudden_death");
+    private static final Identifier SMALL_ID = McCompat.id("small");
+    private static final Identifier FATTY_ID = McCompat.id("fatty");
 
     private final RouletteConfig cfg;
     private final RouletteManager manager;
     private final Random random = new Random();
 
     // Hot Potato (global event: ends for everybody after the first explosion)
+    private boolean hotOver; // the potato went off: event over for everyone until the next round
     private UUID hotIt;
     private int hotSeconds;
     private long hotAssignedTick = -1;
@@ -111,6 +116,10 @@ public final class RuleEffects {
     private final Map<UUID, Long> leashCue = new HashMap<>();
     private final Map<UUID, Integer> eatRemaining = new HashMap<>();
 
+    // Pinata / Fatty
+    private final Map<UUID, Long> pinataReady = new HashMap<>();
+    private boolean fattyApplied;
+
     // Anvil Rain / Clumsy Hands
     private long anvilNext = -1;
     private final Map<UUID, Integer> clumsyTimers = new HashMap<>();
@@ -139,6 +148,8 @@ public final class RuleEffects {
                 McCompat.setGlowing(p, false);
                 clearGlass(p);
                 removeMaxHealth(p, SUDDEN_ID);
+                removeAttribute(p, Attributes.SCALE, SMALL_ID);
+                removeAttribute(p, Attributes.JUMP_STRENGTH, FATTY_ID);
                 if (spaceLevitated.contains(p.getUUID())) {
                     McCompat.clearLevitation(p);
                 }
@@ -148,6 +159,7 @@ public final class RuleEffects {
         leashCue.clear();
         eatRemaining.clear();
         sharedLink = false;
+        hotOver = false;
         hotIt = null;
         hotAssignedTick = -1;
         pool = -1;
@@ -164,6 +176,8 @@ public final class RuleEffects {
         butterReady.clear();
         blocksMined.clear();
         clumsyTimers.clear();
+        pinataReady.clear();
+        fattyApplied = false;
         anvilNext = -1;
         redirecting = false;
         amplifying = false;
@@ -175,7 +189,8 @@ public final class RuleEffects {
             case GLASS_CANNON -> applyGlass(p);
             case VAMPIRIC -> lastHealth.put(p.getUUID(), p.getHealth());
             case MAGNET -> magnetTimers.put(p.getUUID(), cfg.i("rules.magnet.interval-seconds", 5));
-            case CLUMSY_HANDS -> clumsyTimers.put(p.getUUID(), cfg.i("rules.clumsy-hands.interval-seconds", 20));
+            case CLUMSY_HANDS -> clumsyTimers.put(p.getUUID(), clumsyDelay());
+            case SMALL -> setAttribute(p, Attributes.SCALE, SMALL_ID, cfg.d("rules.small.scale", 0.4));
             case EXPLOSIVE_MINING -> blocksMined.put(p.getUUID(), 0);
             case SUDDEN_DEATH -> startSuddenDeath(p);
             default -> {
@@ -201,6 +216,7 @@ public final class RuleEffects {
             case PERSONAL_SPACE -> closeSince.remove(p.getUUID());
             case SUDDEN_DEATH -> removeMaxHealth(p, SUDDEN_ID);
             case CLUMSY_HANDS -> clumsyTimers.remove(p.getUUID());
+            case SMALL -> removeAttribute(p, Attributes.SCALE, SMALL_ID);
             case ANTI_GRAVITY -> sneaking.remove(p.getUUID());
             default -> {
             }
@@ -225,6 +241,7 @@ public final class RuleEffects {
         butterReady.remove(id);
         blocksMined.remove(id);
         clumsyTimers.remove(id);
+        pinataReady.remove(id);
         if (id.equals(hotIt)) {
             hotIt = null;
         }
@@ -250,6 +267,7 @@ public final class RuleEffects {
         guardNaturalRegen();
         tickPersonalSpace();
         tickAnvilRain();
+        tickFatty();
         tickMobFrenzy();
         tickMagmaFloor();
         tickBungeeLeash();
@@ -499,6 +517,82 @@ public final class RuleEffects {
     void onDamaged(ServerPlayer victim) {
         swapOnDamage(victim);
         butterfingers(victim);
+        pinata(victim);
+    }
+
+    // ------------------------------------------------------------------ Pinata
+
+    private void pinata(ServerPlayer p) {
+        if (!manager.has(p, RuleType.PINATA)) {
+            return;
+        }
+        long now = manager.tickCount();
+        if (now < pinataReady.getOrDefault(p.getUUID(), 0L)) {
+            return;
+        }
+        pinataReady.put(p.getUUID(), now + (long) (cfg.d("rules.pinata.cooldown-seconds", 1.0) * 20.0));
+        ServerLevel level = McCompat.level(p);
+        int count = Math.max(1, cfg.i("rules.pinata.drop-count", 4));
+        int delay = Math.max(0, cfg.i("rules.pinata.pickup-delay-ticks", 20));
+        for (int i = 0; i < count; i++) {
+            double angle = random.nextDouble() * Math.PI * 2.0;
+            double speed = 0.15 + random.nextDouble() * 0.25;
+            McCompat.tossItem(level, p.getX(), p.getY() + 1.0, p.getZ(), McCompat.randomBlockItem(random),
+                    Math.cos(angle) * speed, 0.25 + random.nextDouble() * 0.2, Math.sin(angle) * speed, delay);
+        }
+        McCompat.sound(p, SoundEvents.ITEM_PICKUP, 1f, 0.5f);
+    }
+
+    // ------------------------------------------------------------------ Fatty (world-link)
+
+    /** Everyone's jump strength is zeroed while anyone holds Fatty; fixes respawns/joins/rotations too. */
+    private void tickFatty() {
+        if (manager.tickCount() % 5 != 0) {
+            return;
+        }
+        Set<UUID> members = new HashSet<>();
+        for (ServerPlayer p : manager.linkMembers(RuleType.FATTY)) {
+            members.add(p.getUUID());
+        }
+        if (members.isEmpty() && !fattyApplied) {
+            return;
+        }
+        if (manager.server() == null) {
+            return;
+        }
+        for (ServerPlayer p : McCompat.players(manager.server())) {
+            AttributeInstance inst = p.getAttribute(Attributes.JUMP_STRENGTH);
+            if (inst == null) {
+                continue;
+            }
+            if (members.contains(p.getUUID())) {
+                if (!inst.hasModifier(FATTY_ID)) {
+                    setAttribute(p, Attributes.JUMP_STRENGTH, FATTY_ID, 0.0);
+                }
+            } else {
+                removeAttribute(p, Attributes.JUMP_STRENGTH, FATTY_ID);
+            }
+        }
+        fattyApplied = !members.isEmpty();
+    }
+
+    // ------------------------------------------------------------------ Reverse Knockback (world-link)
+
+    /** Called after a player damages something: the victim is pulled TOWARD the attacker. */
+    void reverseKnockback(ServerPlayer attacker, LivingEntity victim) {
+        if (victim == attacker || !RouletteManager.isEligible(attacker)
+                || manager.holders(RuleType.REVERSE_KNOCKBACK).isEmpty()) {
+            return;
+        }
+        double dx = attacker.getX() - victim.getX();
+        double dz = attacker.getZ() - victim.getZ();
+        double dist = Math.sqrt(dx * dx + dz * dz);
+        if (dist < 1.0E-3) {
+            return;
+        }
+        double strength = cfg.d("rules.reverse-knockback.pull-strength", 0.6);
+        double hop = cfg.d("rules.reverse-knockback.hop", 0.2);
+        McCompat.pushEntity(victim, dx / dist * strength, hop, dz / dist * strength);
     }
 
     private void swapOnDamage(ServerPlayer victim) {
@@ -557,7 +651,20 @@ public final class RuleEffects {
         return hotSeconds;
     }
 
+    /** True once the potato has gone off this round (nobody is IT until the next round). */
+    boolean isHotPotatoOver() {
+        return hotOver;
+    }
+
+    /** Called by the manager at the start of every round / forced global event. */
+    void beginRound() {
+        hotOver = false;
+    }
+
     private void reconcileHotPotato() {
+        if (hotOver) {
+            return;
+        }
         List<ServerPlayer> holders = manager.holders(RuleType.HOT_POTATO);
         ServerPlayer it = hotIt == null ? null : manager.player(hotIt);
         if (it != null && !holders.contains(it)) {
@@ -635,17 +742,17 @@ public final class RuleEffects {
     private void explode(ServerPlayer it) {
         float power = (float) cfg.d("rules.hot-potato.explosion-power", 2.5);
         boolean breaks = cfg.b("rules.hot-potato.explosion-breaks-blocks", false);
-        McCompat.explode(McCompat.level(it), it.getX(), it.getY(), it.getZ(), power, breaks);
-
-        // The event keeps going: a new alive holder becomes IT straight away.
-        List<ServerPlayer> others = new ArrayList<>(manager.holders(RuleType.HOT_POTATO));
-        others.remove(it);
-        McCompat.setGlowing(it, false);
+        // The event ends for everyone: nobody is IT and no new potato is handed out until the next round.
+        hotOver = true;
         hotIt = null;
-        if (!others.isEmpty()) {
-            setIt(others.get(random.nextInt(others.size())));
-        } else {
-            reconcileHotPotato(); // nobody else alive yet: the potato goes to whoever is next
+        McCompat.setGlowing(it, false);
+        for (ServerPlayer p : manager.holders(RuleType.HOT_POTATO)) {
+            McCompat.setGlowing(p, false);
+        }
+        McCompat.explode(McCompat.level(it), it.getX(), it.getY(), it.getZ(), power, breaks);
+        for (ServerPlayer p : manager.holders(RuleType.HOT_POTATO)) {
+            McCompat.actionBar(p, Component.literal("The potato exploded - Hot Potato is over!")
+                    .withStyle(ChatFormatting.RED));
         }
     }
 
@@ -807,6 +914,24 @@ public final class RuleEffects {
                 AttributeModifier.Operation.ADD_VALUE));
         if (p.getHealth() > p.getMaxHealth()) {
             p.setHealth(p.getMaxHealth());
+        }
+    }
+
+    /** Sets an attribute to {@code target} with a transient modifier (so it vanishes on restart/death). */
+    private void setAttribute(ServerPlayer p, Holder<Attribute> attribute, Identifier id, double target) {
+        AttributeInstance inst = p.getAttribute(attribute);
+        if (inst == null) {
+            return;
+        }
+        inst.removeModifier(id);
+        inst.addTransientModifier(new AttributeModifier(id, target - inst.getBaseValue(),
+                AttributeModifier.Operation.ADD_VALUE));
+    }
+
+    private void removeAttribute(ServerPlayer p, Holder<Attribute> attribute, Identifier id) {
+        AttributeInstance inst = p.getAttribute(attribute);
+        if (inst != null) {
+            inst.removeModifier(id);
         }
     }
 
@@ -1204,12 +1329,18 @@ public final class RuleEffects {
 
     // ------------------------------------------------------------------ Clumsy Hands
 
+    /** Random seconds between min-interval-seconds and max-interval-seconds. */
+    private int clumsyDelay() {
+        int min = Math.max(1, cfg.i("rules.clumsy-hands.min-interval-seconds", 5));
+        int max = Math.max(min, cfg.i("rules.clumsy-hands.max-interval-seconds", 20));
+        return min + random.nextInt(max - min + 1);
+    }
+
     private void tickClumsyHands() {
-        int interval = Math.max(1, cfg.i("rules.clumsy-hands.interval-seconds", 20));
         for (ServerPlayer p : manager.holders(RuleType.CLUMSY_HANDS)) {
-            int t = clumsyTimers.getOrDefault(p.getUUID(), interval) - 1;
+            int t = clumsyTimers.getOrDefault(p.getUUID(), clumsyDelay()) - 1;
             if (t <= 0) {
-                t = interval;
+                t = clumsyDelay(); // a fresh random wait after every fling
                 ItemStack held = McCompat.takeMainHand(p);
                 if (!held.isEmpty()) {
                     McCompat.flingItem(p, held, cfg.d("rules.clumsy-hands.fling-blocks", 5.0),

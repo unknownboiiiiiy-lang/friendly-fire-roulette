@@ -57,8 +57,15 @@ public final class FriendlyFireRouletteMod implements ModInitializer {
         });
 
         ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamageTaken, damageTaken, blocked) -> {
-            if (manager.isRunning() && entity instanceof ServerPlayer p && !blocked && damageTaken > 0) {
-                effects.onDamaged(p); // Swap Places
+            if (!manager.isRunning() || blocked || damageTaken <= 0) {
+                return;
+            }
+            if (entity instanceof ServerPlayer p) {
+                effects.onDamaged(p); // Swap Places, Butterfingers, Pinata
+            }
+            // Reverse Knockback: only direct melee hits by a player
+            if (source.getEntity() instanceof ServerPlayer attacker && source.getDirectEntity() == attacker) {
+                effects.reverseKnockback(attacker, entity);
             }
         });
 
