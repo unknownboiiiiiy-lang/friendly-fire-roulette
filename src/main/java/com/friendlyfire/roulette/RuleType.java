@@ -6,34 +6,37 @@ import java.util.Locale;
 
 public enum RuleType {
     // ---- personal rules: every player rolls their own
-    MEDIC_MODE("medic-mode", "Medic Mode", ChatFormatting.GREEN, "GREEN", false, false),
-    VAMPIRIC("vampiric", "Vampiric", ChatFormatting.DARK_RED, "PURPLE", false, false),
-    GLASS_CANNON("glass-cannon", "Glass Cannon", ChatFormatting.AQUA, "WHITE", false, false),
-    BLOCK_TAX("block-tax", "Block Tax", ChatFormatting.GOLD, "YELLOW", false, false),
-    ANTI_GRAVITY("anti-gravity", "Anti-Gravity Crouch", ChatFormatting.BLUE, "BLUE", false, false),
-    SWAP_PLACES("swap-places", "Swap Places", ChatFormatting.LIGHT_PURPLE, "PINK", false, false),
-    MAGMA_FLOOR("magma-floor", "Magma Floor", ChatFormatting.YELLOW, "YELLOW", false, false),
-    DAMAGE_ROULETTE("damage-roulette", "Damage Roulette", ChatFormatting.DARK_PURPLE, "PURPLE", false, false),
-    PACIFIST_PACT("pacifist-pact", "Pacifist Pact", ChatFormatting.WHITE, "WHITE", false, false),
-    PERSONAL_SPACE("personal-space", "Personal Space", ChatFormatting.GRAY, "WHITE", false, false),
-    MAGNET("magnet", "Magnet", ChatFormatting.DARK_BLUE, "BLUE", false, false),
-    PICKPOCKET_PUNCH("pickpocket-punch", "Pickpocket Punch", ChatFormatting.DARK_GRAY, "PURPLE", false, false),
-    BUTTERFINGERS("butterfingers", "Butterfingers", ChatFormatting.GOLD, "YELLOW", false, false),
-    EXPLOSIVE_MINING("explosive-mining", "Explosive Mining", ChatFormatting.RED, "PINK", false, false),
-    BLINK_HICCUP("blink-hiccup", "Blink Hiccup", ChatFormatting.LIGHT_PURPLE, "PINK", false, false),
+    MEDIC_MODE("medic-mode", "Medic Mode", ChatFormatting.GREEN, "GREEN", false, false, false),
+    VAMPIRIC("vampiric", "Vampiric", ChatFormatting.DARK_RED, "PURPLE", false, false, false),
+    GLASS_CANNON("glass-cannon", "Glass Cannon", ChatFormatting.AQUA, "WHITE", false, false, false),
+    BLOCK_TAX("block-tax", "Block Tax", ChatFormatting.GOLD, "YELLOW", false, true, false),
+    ANTI_GRAVITY("anti-gravity", "Anti-Gravity Crouch", ChatFormatting.BLUE, "BLUE", false, false, false),
+    SWAP_PLACES("swap-places", "Swap Places", ChatFormatting.LIGHT_PURPLE, "PINK", false, false, false),
+    MAGMA_FLOOR("magma-floor", "Magma Floor", ChatFormatting.YELLOW, "YELLOW", false, false, false),
+    DAMAGE_ROULETTE("damage-roulette", "Damage Roulette", ChatFormatting.DARK_PURPLE, "PURPLE", false, false, false),
+    PACIFIST_PACT("pacifist-pact", "Pacifist Pact", ChatFormatting.WHITE, "WHITE", false, false, false),
+    PERSONAL_SPACE("personal-space", "Personal Space", ChatFormatting.GRAY, "WHITE", false, false, false),
+    MAGNET("magnet", "Magnet", ChatFormatting.DARK_BLUE, "BLUE", false, false, false),
+    PICKPOCKET_PUNCH("pickpocket-punch", "Pickpocket Punch", ChatFormatting.DARK_GRAY, "PURPLE", false, false, false),
+    BUTTERFINGERS("butterfingers", "Butterfingers", ChatFormatting.GOLD, "YELLOW", false, false, false),
+    EXPLOSIVE_MINING("explosive-mining", "Explosive Mining", ChatFormatting.RED, "PINK", false, false, false),
+    BLINK_HICCUP("blink-hiccup", "Blink Hiccup", ChatFormatting.LIGHT_PURPLE, "PINK", false, false, false),
+    CLUMSY_HANDS("clumsy-hands", "Clumsy Hands", ChatFormatting.YELLOW, "YELLOW", false, false, false),
 
-    // ---- team rule: needs at least two holders to do anything
-    INVENTORY_SWAP("inventory-swap", "Inventory Swap", ChatFormatting.DARK_AQUA, "BLUE", true, false),
+    // ---- world-link rules: ONE player rolls it, EVERYONE is affected, and everybody keeps their
+    //      own personal rule (these are not global events)
+    INVENTORY_SWAP("inventory-swap", "Inventory Swap", ChatFormatting.DARK_AQUA, "BLUE", false, false, true),
 
-    // ---- world-link rule: one player rolls it, EVERYONE shares the effect, but everybody keeps
-    //      their own personal rule (it is not a global event)
-    SHARED_HEALTH("shared-health", "Shared Health Pool", ChatFormatting.DARK_GREEN, "GREEN", false, false),
+    SHARED_HEALTH("shared-health", "Shared Health Pool", ChatFormatting.DARK_GREEN, "GREEN", false, false, true),
+    ANVIL_RAIN("anvil-rain", "Anvil Rain", ChatFormatting.GRAY, "WHITE", false, false, true),
+    MOB_FRENZY("mob-frenzy", "Mob Frenzy", ChatFormatting.DARK_GREEN, "GREEN", false, false, true),
+    MYSTERY_DROPS("mystery-drops", "Mystery Drops", ChatFormatting.LIGHT_PURPLE, "PINK", false, false, true),
 
     // ---- global events: if anyone rolls one, it takes over the whole round for every player
-    HOT_POTATO("hot-potato", "Hot Potato", ChatFormatting.RED, "RED", false, true),
-    SUDDEN_DEATH("sudden-death", "Sudden Death", ChatFormatting.DARK_RED, "RED", false, true),
-    SUDDEN_BLINDNESS("sudden-blindness", "Sudden Blindness", ChatFormatting.DARK_GRAY, "PURPLE", false, true),
-    BUNGEE_LEASH("bungee-leash", "Bungee Leash", ChatFormatting.AQUA, "BLUE", false, true);
+    HOT_POTATO("hot-potato", "Hot Potato", ChatFormatting.RED, "RED", false, true, false),
+    SUDDEN_DEATH("sudden-death", "Sudden Death", ChatFormatting.DARK_RED, "RED", false, true, false),
+    SUDDEN_BLINDNESS("sudden-blindness", "Sudden Blindness", ChatFormatting.DARK_GRAY, "PURPLE", false, true, false),
+    BUNGEE_LEASH("bungee-leash", "Bungee Leash", ChatFormatting.AQUA, "BLUE", false, true, false);
 
     private final String id;
     private final String display;
@@ -41,8 +44,11 @@ public enum RuleType {
     private final String barColor;
     private final boolean team;
     private final boolean global;
+    private final boolean worldLink;
 
-    RuleType(String id, String display, ChatFormatting textColor, String barColor, boolean team, boolean global) {
+    RuleType(String id, String display, ChatFormatting textColor, String barColor,
+             boolean team, boolean global, boolean worldLink) {
+        this.worldLink = worldLink;
         this.id = id;
         this.display = display;
         this.textColor = textColor;
@@ -76,6 +82,11 @@ public enum RuleType {
     /** Global events take over the entire round: every eligible player gets this one rule. */
     public boolean isGlobal() {
         return global;
+    }
+
+    /** World-link rules: one holder is enough, the effect covers every eligible player. */
+    public boolean isWorldLink() {
+        return worldLink;
     }
 
     public static RuleType fromInput(String input) {

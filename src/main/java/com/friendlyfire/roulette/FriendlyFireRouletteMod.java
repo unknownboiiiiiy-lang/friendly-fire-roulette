@@ -89,6 +89,15 @@ public final class FriendlyFireRouletteMod implements ModInitializer {
             return InteractionResult.PASS;
         });
 
+        // ---- Mystery Drops: take over the break (returning false cancels vanilla's own break)
+        PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, blockEntity) -> {
+            if (manager.isRunning() && player instanceof ServerPlayer sp && level instanceof ServerLevel serverLevel
+                    && effects.mysteryBreak(sp, serverLevel, pos, state)) {
+                return false;
+            }
+            return true;
+        });
+
         // ---- Explosive Mining (no mixin needed)
         PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
             if (manager.isRunning() && player instanceof ServerPlayer sp && level instanceof ServerLevel serverLevel) {

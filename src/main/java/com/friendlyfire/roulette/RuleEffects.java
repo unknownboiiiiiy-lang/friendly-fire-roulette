@@ -48,7 +48,6 @@ public final class RuleEffects {
     private final Random random = new Random();
 
     // Hot Potato (global event: ends for everybody after the first explosion)
-    private boolean hotOver;
     private UUID hotIt;
     private int hotSeconds;
     private long hotAssignedTick = -1;
@@ -69,6 +68,7 @@ public final class RuleEffects {
     }
 
     private final Map<MagmaKey, BlockState> pendingMagma = new HashMap<>();
+    private final Set<MagmaKey> armedMagma = new HashSet<>();
 
     // Anti-Gravity
     private final Map<UUID, Long> antiGravityReady = new HashMap<>();
@@ -111,9 +111,9 @@ public final class RuleEffects {
     private final Map<UUID, Long> leashCue = new HashMap<>();
     private final Map<UUID, Integer> eatRemaining = new HashMap<>();
 
-    // Sudden Death: expiry tick per player, and players whose burst has already ended
-    private final Map<UUID, Long> suddenUntil = new HashMap<>();
-    private final Set<UUID> suddenDone = new HashSet<>();
+    // Anvil Rain / Clumsy Hands
+    private long anvilNext = -1;
+    private final Map<UUID, Integer> clumsyTimers = new HashMap<>();
 
     RuleEffects(RouletteConfig cfg, RouletteManager manager) {
         this.cfg = cfg;
@@ -124,7 +124,7 @@ public final class RuleEffects {
 
     void start() {
         invCountdown = cfg.i("rules.inventory-swap.interval-seconds", 20);
-        blindCountdown = cfg.i("rules.sudden-blindness.interval-seconds", 20);
+        blindCountdown = cfg.i("rules.sudden-blindness.interval-seconds", 10);
     }
 
     void shutdown() {
@@ -132,6 +132,7 @@ public final class RuleEffects {
             restoreMagma(key);
         }
         pendingMagma.clear();
+        armedMagma.clear();
 
         if (manager.server() != null) {
             for (ServerPlayer p : McCompat.players(manager.server())) {
@@ -146,7 +147,6 @@ public final class RuleEffects {
         spaceLevitated.clear();
         leashCue.clear();
         eatRemaining.clear();
-        hotOver = false;
         sharedLink = false;
         hotIt = null;
         hotAssignedTick = -1;
@@ -163,8 +163,8 @@ public final class RuleEffects {
         magnetTimers.clear();
         butterReady.clear();
         blocksMined.clear();
-        suddenUntil.clear();
-        suddenDone.clear();
+        clumsyTimers.clear();
+        anvilNext = -1;
         redirecting = false;
         amplifying = false;
     }
@@ -175,6 +175,7 @@ public final class RuleEffects {
             case GLASS_CANNON -> applyGlass(p);
             case VAMPIRIC -> lastHealth.put(p.getUUID(), p.getHealth());
             case MAGNET -> magnetTimers.put(p.getUUID(), cfg.i("rules.magnet.interval-seconds", 5));
+            case CLUMSY_HANDS -> clumsyTimers.put(p.getUUID(), cfg.i("rules.clumsy-hands.interval-seconds", 20));
             case EXPLOSIVE_MINING -> blocksMined.put(p.getUUID(), 0);
             case SUDDEN_DEATH -> startSuddenDeath(p);
             default -> {
@@ -198,11 +199,8 @@ public final class RuleEffects {
             case MAGNET -> magnetTimers.remove(p.getUUID());
             case EXPLOSIVE_MINING -> blocksMined.remove(p.getUUID());
             case PERSONAL_SPACE -> closeSince.remove(p.getUUID());
-            case SUDDEN_DEATH -> {
-                removeMaxHealth(p, SUDDEN_ID);
-                suddenUntil.remove(p.getUUID());
-                suddenDone.remove(p.getUUID());
-            }
+            case SUDDEN_DEATH -> removeMaxHealth(p, SUDDEN_ID);
+            case CLUMSY_HANDS -> clumsyTimers.remove(p.getUUID());
             case ANTI_GRAVITY -> sneaking.remove(p.getUUID());
             default -> {
             }
@@ -226,8 +224,7 @@ public final class RuleEffects {
         magnetTimers.remove(id);
         butterReady.remove(id);
         blocksMined.remove(id);
-        suddenUntil.remove(id);
-        suddenDone.remove(id);
+        clumsyTimers.remove(id);
         if (id.equals(hotIt)) {
             hotIt = null;
         }
@@ -252,7 +249,8 @@ public final class RuleEffects {
         tickLanding();
         guardNaturalRegen();
         tickPersonalSpace();
-        tickSuddenDeath();
+        tickAnvilRain();
+        tickMobFrenzy();
         tickMagmaFloor();
         tickBungeeLeash();
         tickBlinkHiccup();
@@ -264,6 +262,7 @@ public final class RuleEffects {
         tickInventorySwap();
         tickMagnet();
         tickSuddenBlindness();
+        tickClumsyHands();
     }
 
     // ------------------------------------------------------------------ helpers
@@ -558,20 +557,7 @@ public final class RuleEffects {
         return hotSeconds;
     }
 
-    /** True once the potato has gone off this round (nobody is IT until the next round). */
-    boolean isHotPotatoOver() {
-        return hotOver;
-    }
-
-    /** Called by the manager at the start of every round / forced global event. */
-    void beginRound() {
-        hotOver = false;
-    }
-
     private void reconcileHotPotato() {
-        if (hotOver) {
-            return;
-        }
         List<ServerPlayer> holders = manager.holders(RuleType.HOT_POTATO);
         ServerPlayer it = hotIt == null ? null : manager.player(hotIt);
         if (it != null && !holders.contains(it)) {
@@ -649,26 +635,26 @@ public final class RuleEffects {
     private void explode(ServerPlayer it) {
         float power = (float) cfg.d("rules.hot-potato.explosion-power", 2.5);
         boolean breaks = cfg.b("rules.hot-potato.explosion-breaks-blocks", false);
-        // The event ends for everyone: nobody is IT any more and no new potato is handed out
-        // until the next round.
-        hotOver = true;
-        hotIt = null;
-        McCompat.setGlowing(it, false);
-        for (ServerPlayer p : manager.holders(RuleType.HOT_POTATO)) {
-            McCompat.setGlowing(p, false);
-        }
         McCompat.explode(McCompat.level(it), it.getX(), it.getY(), it.getZ(), power, breaks);
-        for (ServerPlayer p : manager.holders(RuleType.HOT_POTATO)) {
-            McCompat.actionBar(p, Component.literal("The potato exploded - Hot Potato is over!")
-                    .withStyle(ChatFormatting.RED));
+
+        // The event keeps going: a new alive holder becomes IT straight away.
+        List<ServerPlayer> others = new ArrayList<>(manager.holders(RuleType.HOT_POTATO));
+        others.remove(it);
+        McCompat.setGlowing(it, false);
+        hotIt = null;
+        if (!others.isEmpty()) {
+            setIt(others.get(random.nextInt(others.size())));
+        } else {
+            reconcileHotPotato(); // nobody else alive yet: the potato goes to whoever is next
         }
     }
 
     // ------------------------------------------------------------------ Magma Floor
 
     /**
-     * No delay: every few ticks, whatever solid block a holder is standing on turns into magma
-     * straight away and goes back to what it was after duration-ticks.
+     * Every few ticks, each solid block a holder stands on is "armed": delay-ticks later (1s) it
+     * turns into magma, and duration-ticks after that it goes back to normal. Keep moving and you
+     * outrun it; stand still and you get burned.
      */
     private void tickMagmaFloor() {
         int every = Math.max(1, cfg.i("rules.magma-floor.check-ticks", 2));
@@ -677,12 +663,12 @@ public final class RuleEffects {
         }
         for (ServerPlayer p : manager.holders(RuleType.MAGMA_FLOOR)) {
             if (p.isAlive() && p.onGround()) {
-                convertToMagma(p);
+                armFloor(p);
             }
         }
     }
 
-    private void convertToMagma(ServerPlayer p) {
+    private void armFloor(ServerPlayer p) {
         ServerLevel level = McCompat.level(p);
         // Check the blocks under all four corners of the hitbox so edges count as "standing on".
         double half = p.getBbWidth() / 2.0 - 0.01;
@@ -692,23 +678,35 @@ public final class RuleEffects {
             for (double dz : new double[]{-half, half}) {
                 BlockPos pos = BlockPos.containing(p.getX() + dx, y, p.getZ() + dz);
                 if (seen.add(pos)) {
-                    magmaAt(level, pos);
+                    armBlock(level, pos);
                 }
             }
         }
     }
 
-    private void magmaAt(ServerLevel level, BlockPos pos) {
+    private void armBlock(ServerLevel level, BlockPos pos) {
         BlockState state = level.getBlockState(pos);
         if (!canTurnToMagma(level, pos, state)) {
             return;
         }
         MagmaKey key = new MagmaKey(level.dimension(), pos.immutable());
-        if (pendingMagma.containsKey(key)) {
+        if (pendingMagma.containsKey(key) || !armedMagma.add(key)) {
+            return; // already counting down or already magma
+        }
+        manager.schedule(Math.max(1, cfg.i("rules.magma-floor.delay-ticks", 20)), () -> igniteMagma(key, level));
+    }
+
+    private void igniteMagma(MagmaKey key, ServerLevel level) {
+        armedMagma.remove(key);
+        if (!manager.isRunning()) {
+            return;
+        }
+        BlockState state = level.getBlockState(key.pos());
+        if (!canTurnToMagma(level, key.pos(), state) || pendingMagma.containsKey(key)) {
             return;
         }
         pendingMagma.put(key, state);
-        level.setBlock(pos, Blocks.MAGMA_BLOCK.defaultBlockState(), 2);
+        level.setBlock(key.pos(), Blocks.MAGMA_BLOCK.defaultBlockState(), 2);
         manager.schedule(Math.max(1, cfg.i("rules.magma-floor.duration-ticks", 50)), () -> restoreMagma(key));
     }
 
@@ -735,7 +733,7 @@ public final class RuleEffects {
 
     private void tickInventorySwap() {
         int interval = cfg.i("rules.inventory-swap.interval-seconds", 20);
-        List<ServerPlayer> holders = manager.holders(RuleType.INVENTORY_SWAP);
+        List<ServerPlayer> holders = manager.linkMembers(RuleType.INVENTORY_SWAP);
         if (holders.size() < 2) {
             invCountdown = interval;
             return;
@@ -1012,8 +1010,9 @@ public final class RuleEffects {
             if (blocks < 0.25) {
                 continue;
             }
-            double speed = speedFor(blocks);
-            double vy = o.onGround() ? 0.2 : o.getDeltaMovement().y;
+            // strong yank: a hop breaks ground friction, and the speed is well above a gentle nudge
+            double speed = Math.max(0.85, blocks * 0.35);
+            double vy = o.onGround() ? 0.38 : o.getDeltaMovement().y;
             McCompat.setMotion(o, dx / dist * speed, vy, dz / dist * speed);
             McCompat.particles(level, ParticleTypes.PORTAL, o.getX(), o.getY() + 1, o.getZ(), 20, 0.3, 0.5, 0.3, 0.3);
             McCompat.actionBar(o, Component.literal("Pulled by " + McCompat.name(magnet) + "!")
@@ -1128,46 +1127,130 @@ public final class RuleEffects {
 
     // ------------------------------------------------------------------ Sudden Death
 
+    /** Max health stays low until the roulette rotates (deactivate restores it). */
     private void startSuddenDeath(ServerPlayer p) {
-        UUID id = p.getUUID();
-        if (suddenDone.contains(id)) {
-            return; // the burst already ended; a respawn must not restart it
-        }
-        // putIfAbsent: re-activation after a respawn keeps the original countdown
-        suddenUntil.putIfAbsent(id, manager.tickCount() + (long) (cfg.d("rules.sudden-death.duration-seconds", 45) * 20.0));
         setMaxHealth(p, SUDDEN_ID, cfg.d("rules.sudden-death.max-hearts", 1.0) * 2.0);
     }
 
-    /** Restores normal max health when the time is up, even if the roulette hasn't rotated yet. */
-    private void tickSuddenDeath() {
-        if (suddenUntil.isEmpty()) {
+    // ------------------------------------------------------------------ Anvil Rain (world-link)
+
+    private void tickAnvilRain() {
+        List<ServerPlayer> members = manager.linkMembers(RuleType.ANVIL_RAIN);
+        if (members.isEmpty()) {
+            anvilNext = -1;
             return;
         }
         long now = manager.tickCount();
-        List<UUID> expired = new ArrayList<>();
-        for (Map.Entry<UUID, Long> e : suddenUntil.entrySet()) {
-            if (now >= e.getValue()) {
-                expired.add(e.getKey());
+        if (anvilNext < 0) {
+            int min = Math.max(1, cfg.i("rules.anvil-rain.min-interval-seconds", 5));
+            int max = Math.max(min, cfg.i("rules.anvil-rain.max-interval-seconds", 20));
+            // random delay, never announced
+            anvilNext = now + (min + random.nextInt(max - min + 1)) * 20L;
+            return;
+        }
+        if (now < anvilNext) {
+            return;
+        }
+        anvilNext = -1;
+        int height = Math.max(2, cfg.i("rules.anvil-rain.drop-height", 12));
+        for (ServerPlayer p : members) {
+            dropAnvilOn(p, height);
+        }
+    }
+
+    private void dropAnvilOn(ServerPlayer p, int height) {
+        ServerLevel level = McCompat.level(p);
+        int x = p.getBlockX();
+        int z = p.getBlockZ();
+        int top = Math.min(McCompat.maxY(level) - 1, p.getBlockY() + 1 + height);
+        // clear the column above the head so nothing shields the player
+        for (int y = p.getBlockY() + 1; y <= top; y++) {
+            BlockPos pos = new BlockPos(x, y, z);
+            BlockState state = level.getBlockState(pos);
+            if (!state.isAir() && state.getDestroySpeed(level, pos) >= 0 && level.getBlockEntity(pos) == null) {
+                level.setBlock(pos, Blocks.AIR.defaultBlockState(), 3);
             }
         }
-        for (UUID id : expired) {
-            suddenUntil.remove(id);
-            suddenDone.add(id);
-            ServerPlayer p = manager.player(id);
-            if (p != null) {
-                removeMaxHealth(p, SUDDEN_ID);
-                McCompat.actionBar(p, Component.literal("Sudden Death over - max health restored")
-                        .withStyle(ChatFormatting.GREEN));
-                McCompat.sound(p, SoundEvents.NOTE_BLOCK_PLING, 1f, 1.5f);
+        McCompat.sound(p, SoundEvents.ANVIL_PLACE, 1f, 0.5f);
+        BlockPos spawn = new BlockPos(x, top, z);
+        if (level.getBlockState(spawn).isAir()) {
+            McCompat.spawnFallingAnvil(level, spawn);
+        }
+    }
+
+    // ------------------------------------------------------------------ Mob Frenzy (world-link)
+
+    private void tickMobFrenzy() {
+        int every = Math.max(1, cfg.i("rules.mob-frenzy.check-ticks", 10));
+        if (manager.tickCount() % every != 0) {
+            return;
+        }
+        List<ServerPlayer> members = manager.linkMembers(RuleType.MOB_FRENZY);
+        if (members.isEmpty()) {
+            return;
+        }
+        double radius = cfg.d("rules.mob-frenzy.radius-blocks", 50.0);
+        int amp = Math.max(0, cfg.i("rules.mob-frenzy.speed-amplifier", 9));
+        int ticks = Math.max(1, cfg.i("rules.mob-frenzy.effect-ticks", 40));
+        Set<UUID> done = new HashSet<>();
+        for (ServerPlayer p : members) {
+            for (net.minecraft.world.entity.Mob mob : McCompat.hostilesNear(McCompat.level(p), p, radius)) {
+                if (done.add(mob.getUUID())) {
+                    McCompat.speedBoost(mob, ticks, amp); // refreshed every pass
+                }
             }
         }
+    }
+
+    // ------------------------------------------------------------------ Clumsy Hands
+
+    private void tickClumsyHands() {
+        int interval = Math.max(1, cfg.i("rules.clumsy-hands.interval-seconds", 20));
+        for (ServerPlayer p : manager.holders(RuleType.CLUMSY_HANDS)) {
+            int t = clumsyTimers.getOrDefault(p.getUUID(), interval) - 1;
+            if (t <= 0) {
+                t = interval;
+                ItemStack held = McCompat.takeMainHand(p);
+                if (!held.isEmpty()) {
+                    McCompat.flingItem(p, held, cfg.d("rules.clumsy-hands.fling-blocks", 5.0),
+                            Math.max(0, cfg.i("rules.clumsy-hands.pickup-delay-ticks", 30)));
+                    McCompat.sound(p, SoundEvents.ITEM_PICKUP, 1f, 0.6f);
+                    McCompat.actionBar(p, Component.literal("Butter hands! You flung your item.")
+                            .withStyle(ChatFormatting.YELLOW));
+                }
+            }
+            clumsyTimers.put(p.getUUID(), t);
+        }
+    }
+
+    // ------------------------------------------------------------------ Mystery Drops (world-link)
+
+    /**
+     * Called from PlayerBlockBreakEvents.BEFORE.
+     * @return true if we handled the break ourselves and vanilla must cancel its own.
+     */
+    boolean mysteryBreak(ServerPlayer p, ServerLevel level, BlockPos pos, BlockState state) {
+        if (!RouletteManager.isEligible(p) || manager.holders(RuleType.MYSTERY_DROPS).isEmpty()) {
+            return false;
+        }
+        if (state.isAir() || state.getDestroySpeed(level, pos) < 0) {
+            return false;
+        }
+        level.destroyBlock(pos, false, p); // removes the block with its break effects, but no drops
+        if (state.getDestroySpeed(level, pos) > 0) {
+            McCompat.damageMainHand(p);
+        }
+        McCompat.dropItem(level, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
+                McCompat.randomBlockItem(random), 10);
+        onBlockBroken(p, level, pos); // the vanilla AFTER event won't fire for a cancelled break
+        return true;
     }
 
     // ------------------------------------------------------------------ Sudden Blindness (global event)
 
     private void tickSuddenBlindness() {
         List<ServerPlayer> holders = manager.holders(RuleType.SUDDEN_BLINDNESS);
-        int interval = Math.max(1, cfg.i("rules.sudden-blindness.interval-seconds", 20));
+        int interval = Math.max(1, cfg.i("rules.sudden-blindness.interval-seconds", 10));
         if (holders.isEmpty()) {
             blindCountdown = interval;
             return;
@@ -1177,7 +1260,7 @@ public final class RuleEffects {
             return;
         }
         blindCountdown = interval;
-        int ticks = Math.max(1, cfg.i("rules.sudden-blindness.duration-seconds", 5)) * 20;
+        int ticks = Math.max(1, cfg.i("rules.sudden-blindness.duration-seconds", 10)) * 20;
         for (ServerPlayer p : holders) {
             if (p.isAlive()) {
                 McCompat.blind(p, ticks);
@@ -1195,7 +1278,9 @@ public final class RuleEffects {
      */
     private void tickBungeeLeash() {
         int every = Math.max(1, cfg.i("rules.bungee-leash.check-ticks", 2));
-        if (manager.tickCount() % every != 0) {
+        boolean move = manager.tickCount() % every == 0;
+        boolean fx = manager.tickCount() % 4 == 0;
+        if (!move && !fx) {
             return;
         }
         List<ServerPlayer> holders = manager.holders(RuleType.BUNGEE_LEASH);
@@ -1225,6 +1310,14 @@ public final class RuleEffects {
             cx /= group.size();
             cy /= group.size();
             cz /= group.size();
+            if (fx) {
+                for (ServerPlayer p : group) {
+                    drawTether(e.getKey(), p.getX(), p.getY() + 1.0, p.getZ(), cx, cy + 1.0, cz);
+                }
+            }
+            if (!move) {
+                continue;
+            }
             for (ServerPlayer p : group) {
                 if (p.isPassenger()) {
                     continue;
@@ -1251,6 +1344,21 @@ public final class RuleEffects {
                             .withStyle(ChatFormatting.AQUA));
                 }
             }
+        }
+    }
+
+    /** A visible line of sparks from a player to the group centre. */
+    private void drawTether(ServerLevel level, double x1, double y1, double z1, double x2, double y2, double z2) {
+        double dx = x2 - x1, dy = y2 - y1, dz = z2 - z1;
+        double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 0.5) {
+            return;
+        }
+        int steps = Math.min(40, Math.max(2, (int) (len / 0.6)));
+        for (int i = 1; i < steps; i++) {
+            double t = i / (double) steps;
+            McCompat.particles(level, ParticleTypes.ELECTRIC_SPARK, x1 + dx * t, y1 + dy * t, z1 + dz * t,
+                    1, 0, 0, 0, 0);
         }
     }
 
@@ -1329,8 +1437,7 @@ public final class RuleEffects {
      * world shares the single pool (each still keeps their own personal rule).
      */
     private List<ServerPlayer> sharedMembers() {
-        boolean linked = manager.holders(RuleType.SHARED_HEALTH).stream().anyMatch(ServerPlayer::isAlive);
-        return linked ? aliveEligible() : new ArrayList<>();
+        return manager.linkMembers(RuleType.SHARED_HEALTH);
     }
 
     boolean isSharedLinkActive() {

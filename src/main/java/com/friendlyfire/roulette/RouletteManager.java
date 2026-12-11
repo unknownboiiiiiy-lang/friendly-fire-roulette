@@ -132,6 +132,23 @@ public final class RouletteManager {
         return out;
     }
 
+    /**
+     * World-link rules: as soon as ONE alive player holds the rule, every alive eligible player
+     * is affected by it. Empty when nobody holds it.
+     */
+    public List<ServerPlayer> linkMembers(RuleType rule) {
+        List<ServerPlayer> out = new ArrayList<>();
+        if (holders(rule).isEmpty()) {
+            return out;
+        }
+        for (ServerPlayer p : eligiblePlayers()) {
+            if (p.isAlive()) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
+
     // ------------------------------------------------------------------ control
 
     public boolean start() {
@@ -198,7 +215,6 @@ public final class RouletteManager {
         int count = 0;
         if (rule.isGlobal()) {
             // a global event always takes over the whole round, whoever it was aimed at
-            effects.beginRound();
             activeGlobal = rule;
             targets = eligiblePlayers();
         }
@@ -293,7 +309,6 @@ public final class RouletteManager {
         boolean avoid = config.b("avoid-repeats", true);
         boolean allowGlobal = eligible.size() >= 2; // global events need company
 
-        effects.beginRound();
         activeGlobal = null;
 
         Map<UUID, RuleType> next = new HashMap<>();
@@ -346,19 +361,43 @@ public final class RouletteManager {
         refreshBars();
     }
 
-    /** Shared Health is a world-link rule: tell everybody who didn't roll it that they're in too. */
+    /** World-link rules affect everybody: tell the players who didn't roll them that they're in too. */
     private void announceWorldLink() {
-        if (holders(RuleType.SHARED_HEALTH).isEmpty()) {
-            return;
-        }
-        for (ServerPlayer p : eligiblePlayers()) {
-            if (assignments.get(p.getUUID()) != RuleType.SHARED_HEALTH) {
-                McCompat.chat(p, Component.literal("[Shared Health Pool] Someone rolled it - everyone shares one health bar this round!")
-                        .withStyle(RuleType.SHARED_HEALTH.textColor()));
-                McCompat.actionBar(p, Component.literal("Your health is linked with everyone")
-                        .withStyle(RuleType.SHARED_HEALTH.textColor()));
+        for (RuleType rule : RuleType.values()) {
+            if (!rule.isWorldLink() || holders(rule).isEmpty()) {
+                continue;
+            }
+            for (ServerPlayer p : eligiblePlayers()) {
+                if (assignments.get(p.getUUID()) != rule) {
+                    McCompat.chat(p, Component.literal("[" + rule.display() + "] Someone rolled it - " + linkNotice(rule))
+                            .withStyle(rule.textColor()));
+                    McCompat.actionBar(p, Component.literal(rule.display() + ": " + linkNotice(rule))
+                            .withStyle(rule.textColor()));
+                }
             }
         }
+    }
+
+    private static String linkNotice(RuleType rule) {
+        return switch (rule) {
+            case SHARED_HEALTH -> "everyone shares one health bar this round!";
+            case INVENTORY_SWAP -> "everyone's inventories rotate this round!";
+            case ANVIL_RAIN -> "anvils will fall on everyone at random moments!";
+            case MOB_FRENZY -> "every hostile mob near you is hyper-fast this round!";
+            case MYSTERY_DROPS -> "every block anyone breaks drops a random block!";
+            default -> "it affects everyone this round!";
+        };
+    }
+
+    private static String linkTag(RuleType rule) {
+        return switch (rule) {
+            case SHARED_HEALTH -> "[Health linked]";
+            case INVENTORY_SWAP -> "[Inv Linked]";
+            case ANVIL_RAIN -> "[Anvil Rain]";
+            case MOB_FRENZY -> "[Mob Frenzy]";
+            case MYSTERY_DROPS -> "[Mystery Drops]";
+            default -> "[linked]";
+        };
     }
 
     /** Team rules (inventory swap) need at least two holders. */
@@ -403,6 +442,9 @@ public final class RouletteManager {
             }
             if (r.isTeam() && eligibleCount < 2) {
                 continue;
+            }
+            if (r == RuleType.INVENTORY_SWAP && eligibleCount < 2) {
+                continue; // nothing to swap with
             }
             if (r.isGlobal() && (!allowGlobal || eligibleCount < 2)) {
                 continue;
@@ -496,9 +538,11 @@ public final class RouletteManager {
             name = Component.literal(rule.display()).withStyle(rule.textColor(), ChatFormatting.BOLD)
                     .append(Component.literal(" - " + describe(p, rule)).withStyle(ChatFormatting.WHITE))
                     .append(Component.literal("   " + formatTime(remaining)).withStyle(ChatFormatting.GRAY));
-            if (rule != RuleType.SHARED_HEALTH && !holders(RuleType.SHARED_HEALTH).isEmpty()) {
-                name = name.copy().append(Component.literal("  [Health linked]")
-                        .withStyle(RuleType.SHARED_HEALTH.textColor()));
+            for (RuleType link : RuleType.values()) {
+                if (link.isWorldLink() && link != rule && !holders(link).isEmpty()) {
+                    name = name.copy().append(Component.literal("  " + linkTag(link))
+                            .withStyle(link.textColor()));
+                }
             }
         }
         bar.setName(name);
@@ -528,21 +572,28 @@ public final class RouletteManager {
                     + (c.b("rules.vampiric.block-natural-regen", true) ? " (no natural regen)" : "");
             case GLASS_CANNON -> "Only " + hearts(c.d("rules.glass-cannon.max-hearts", 5))
                     + " total, but " + num(c.d("rules.glass-cannon.damage-multiplier", 2.0)) + "x damage";
-            case BLOCK_TAX -> "Every block you place hurts a random player for "
+            case BLOCK_TAX -> "GLOBAL: every block anyone places hurts a random player for "
                     + hearts(c.d("rules.block-tax.damage-hearts", 0.5));
             case ANTI_GRAVITY -> "Crouch to launch a nearby player "
                     + num(c.d("rules.anti-gravity.launch-height-blocks", 10)) + " blocks up";
-            case HOT_POTATO -> effects.isHotPotatoOver()
-                    ? "The potato exploded - event over until the next round"
-                    : effects.isIt(p)
+            case HOT_POTATO -> effects.isIt(p)
                     ? "GLOBAL: YOU ARE IT! Punch someone in " + effects.hotSecondsLeft() + "s"
-                    : "GLOBAL: one player is IT - first explosion ends it for everyone";
+                    : "GLOBAL: someone is IT - dodge their punches (a new potato follows every explosion)";
             case SWAP_PLACES -> "Take damage and you swap places with a random player";
             case SHARED_HEALTH -> "WORLD-LINK: everyone shares your one health bar (own rules stay)";
-            case MAGMA_FLOOR -> "Every block you stand on instantly turns to magma for "
-                    + num(c.i("rules.magma-floor.duration-ticks", 50) / 20.0) + "s";
-            case INVENTORY_SWAP -> "Inventories rotate between players every "
+            case MAGMA_FLOOR -> "Blocks you stand on turn to magma after "
+                    + num(c.i("rules.magma-floor.delay-ticks", 20) / 20.0) + "s - keep moving";
+            case INVENTORY_SWAP -> "WORLD-LINK: everyone's inventories rotate every "
                     + c.i("rules.inventory-swap.interval-seconds", 20) + "s";
+            case ANVIL_RAIN -> "WORLD-LINK: anvils fall on everyone every "
+                    + c.i("rules.anvil-rain.min-interval-seconds", 5) + "-"
+                    + c.i("rules.anvil-rain.max-interval-seconds", 20) + "s, no warning";
+            case MOB_FRENZY -> "WORLD-LINK: hostile mobs within "
+                    + num(c.d("rules.mob-frenzy.radius-blocks", 50.0)) + " blocks get Speed "
+                    + (c.i("rules.mob-frenzy.speed-amplifier", 9) + 1);
+            case CLUMSY_HANDS -> "Every " + c.i("rules.clumsy-hands.interval-seconds", 20)
+                    + "s you fling whatever you're holding";
+            case MYSTERY_DROPS -> "WORLD-LINK: every block anyone breaks drops a random block";
             case DAMAGE_ROULETTE -> "Any damage you take lands on a random other player instead";
             case PACIFIST_PACT -> "Your punches do no damage, but launch you and your victim apart";
             case PERSONAL_SPACE -> "Stay within " + num(c.d("rules.personal-space.radius-blocks", 10.0))
@@ -563,9 +614,9 @@ public final class RouletteManager {
                     + " blocks in a random direction";
             case SUDDEN_DEATH -> "GLOBAL: everyone drops to "
                     + hearts(c.d("rules.sudden-death.max-hearts", 1.0))
-                    + " max health for " + c.i("rules.sudden-death.duration-seconds", 45) + "s";
-            case SUDDEN_BLINDNESS -> "GLOBAL: every " + c.i("rules.sudden-blindness.interval-seconds", 20)
-                    + "s everyone goes blind for " + c.i("rules.sudden-blindness.duration-seconds", 5) + "s";
+                    + " max health until the round ends";
+            case SUDDEN_BLINDNESS -> "GLOBAL: every " + c.i("rules.sudden-blindness.interval-seconds", 10)
+                    + "s everyone goes blind for " + c.i("rules.sudden-blindness.duration-seconds", 10) + "s";
             case BUNGEE_LEASH -> "GLOBAL: stay within "
                     + num(c.d("rules.bungee-leash.max-distance-blocks", 12.0)) + " blocks of each other or get yanked back";
         };

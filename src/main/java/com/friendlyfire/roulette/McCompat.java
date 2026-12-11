@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
@@ -27,13 +28,22 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -178,6 +188,74 @@ public final class McCompat {
         item.setPickUpDelay(pickupDelay);
         item.setDeltaMovement((Math.random() - 0.5) * 0.2, 0.2, (Math.random() - 0.5) * 0.2);
         level.addFreshEntity(item);
+    }
+
+    /** Takes the stack out of the player's main hand and returns it (empty if they held nothing). */
+    public static ItemStack takeMainHand(ServerPlayer p) {
+        ItemStack held = p.getMainHandItem();
+        if (held.isEmpty()) {
+            return ItemStack.EMPTY;
+        }
+        ItemStack copy = held.copy();
+        p.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        return copy;
+    }
+
+    /** Throws a stack from the player's eyes along their look direction (about {@code blocks} far). */
+    public static void flingItem(ServerPlayer p, ItemStack stack, double blocks, int pickupDelay) {
+        ServerLevel level = level(p);
+        ItemEntity item = new ItemEntity(level, p.getX(), p.getEyeY() - 0.3, p.getZ(), stack);
+        item.setPickUpDelay(pickupDelay);
+        Vec3 look = p.getLookAngle();
+        double v = blocks / 11.0; // an item flies roughly 11 ticks before it lands
+        item.setDeltaMovement(look.x * v, look.y * v + 0.15, look.z * v);
+        level.addFreshEntity(item);
+    }
+
+    /** One tick of wear on the held tool, like a normal block break. */
+    public static void damageMainHand(ServerPlayer p) {
+        ItemStack held = p.getMainHandItem();
+        if (!held.isEmpty() && held.isDamageableItem()) {
+            held.hurtAndBreak(1, p, EquipmentSlot.MAINHAND);
+        }
+    }
+
+    public static void spawnFallingAnvil(ServerLevel level, BlockPos pos) {
+        FallingBlockEntity anvil = FallingBlockEntity.fall(level, pos, Blocks.ANVIL.defaultBlockState());
+        anvil.setHurtsEntities(2.0f, 40); // same as a vanilla falling anvil
+    }
+
+    /** Hostile mobs ("Enemy" - zombies, skeletons, creepers, slimes...) within a radius of a point. */
+    public static List<Mob> hostilesNear(ServerLevel level, Entity centre, double radius) {
+        List<Mob> out = new ArrayList<>();
+        double r2 = radius * radius;
+        for (Mob m : level.getEntitiesOfClass(Mob.class, centre.getBoundingBox().inflate(radius))) {
+            if (m instanceof net.minecraft.world.entity.monster.Enemy && m.isAlive() && m.distanceToSqr(centre) <= r2) {
+                out.add(m);
+            }
+        }
+        return out;
+    }
+
+    public static void speedBoost(Mob mob, int ticks, int amplifier) {
+        mob.addEffect(new MobEffectInstance(MobEffects.SPEED, ticks, amplifier, false, false));
+    }
+
+    private static List<Item> blockItems;
+
+    /** A random placeable block item (no bedrock, barriers, command blocks and other unbreakables). */
+    public static ItemStack randomBlockItem(Random random) {
+        if (blockItems == null) {
+            List<Item> list = new ArrayList<>();
+            for (Item item : BuiltInRegistries.ITEM) {
+                if (item instanceof BlockItem bi
+                        && bi.getBlock().defaultBlockState().getDestroySpeed(EmptyBlockGetter.INSTANCE, BlockPos.ZERO) >= 0) {
+                    list.add(item);
+                }
+            }
+            blockItems = list;
+        }
+        return new ItemStack(blockItems.get(random.nextInt(blockItems.size())));
     }
 
     /**
