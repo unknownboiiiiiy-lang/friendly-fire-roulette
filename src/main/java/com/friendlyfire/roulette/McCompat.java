@@ -142,7 +142,6 @@ public final class McCompat {
             setMotion(sp, x, y, z);
         } else {
             e.setDeltaMovement(x, y, z);
-            e.hasImpulse = true;
         }
     }
 
