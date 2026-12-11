@@ -64,7 +64,7 @@ public final class RouletteConfig {
                 },
                 "blink-hiccup": { "enabled": true, "weight": 1, "min-blocks": 5, "max-blocks": 12, "attempts": 12 },
                 "sudden-death": { "enabled": true, "weight": 1, "max-hearts": 1.0 },
-                "sudden-blindness": { "enabled": true, "weight": 1, "interval-seconds": 10, "duration-seconds": 10 },
+                "sudden-blindness": { "enabled": true, "weight": 1, "duration-seconds": 10, "min-gap-seconds": 15, "max-gap-seconds": 30 },
                 "anvil-rain": { "enabled": true, "weight": 1, "min-interval-seconds": 5, "max-interval-seconds": 20, "drop-height": 12 },
                 "mob-frenzy": { "enabled": true, "weight": 1, "radius-blocks": 50.0, "speed-amplifier": 9, "effect-ticks": 40, "check-ticks": 10 },
                 "clumsy-hands": { "enabled": true, "weight": 1, "min-interval-seconds": 5, "max-interval-seconds": 20, "fling-blocks": 5.0, "pickup-delay-ticks": 30 },

@@ -628,8 +628,10 @@ public final class RouletteManager {
             case SUDDEN_DEATH -> "GLOBAL: everyone drops to "
                     + hearts(c.d("rules.sudden-death.max-hearts", 1.0))
                     + " max health until the round ends";
-            case SUDDEN_BLINDNESS -> "GLOBAL: every " + c.i("rules.sudden-blindness.interval-seconds", 10)
-                    + "s everyone goes blind for " + c.i("rules.sudden-blindness.duration-seconds", 10) + "s";
+            case SUDDEN_BLINDNESS -> "GLOBAL: everyone goes blind for "
+                    + c.i("rules.sudden-blindness.duration-seconds", 10) + "s, then sees again for "
+                    + c.i("rules.sudden-blindness.min-gap-seconds", 15) + "-"
+                    + c.i("rules.sudden-blindness.max-gap-seconds", 30) + "s, over and over";
             case BUNGEE_LEASH -> "GLOBAL: stay within "
                     + num(c.d("rules.bungee-leash.max-distance-blocks", 12.0)) + " blocks of each other or get yanked back";
         };

@@ -133,7 +133,7 @@ public final class RuleEffects {
 
     void start() {
         invCountdown = cfg.i("rules.inventory-swap.interval-seconds", 20);
-        blindCountdown = cfg.i("rules.sudden-blindness.interval-seconds", 10);
+        blindCountdown = -1; // -1 = blind everyone as soon as the event is active
     }
 
     void shutdown() {
@@ -1381,17 +1381,22 @@ public final class RuleEffects {
 
     private void tickSuddenBlindness() {
         List<ServerPlayer> holders = manager.holders(RuleType.SUDDEN_BLINDNESS);
-        int interval = Math.max(1, cfg.i("rules.sudden-blindness.interval-seconds", 10));
         if (holders.isEmpty()) {
-            blindCountdown = interval;
+            blindCountdown = -1; // next time the event starts, blindness begins immediately
             return;
         }
-        blindCountdown--;
         if (blindCountdown > 0) {
-            return;
+            blindCountdown--;
+            if (blindCountdown > 0) {
+                return;
+            }
         }
-        blindCountdown = interval;
-        int ticks = Math.max(1, cfg.i("rules.sudden-blindness.duration-seconds", 10)) * 20;
+        // Blind now; the next blindness comes duration + a random gap later (gap counts after it wears off).
+        int duration = Math.max(1, cfg.i("rules.sudden-blindness.duration-seconds", 10));
+        int minGap = Math.max(0, cfg.i("rules.sudden-blindness.min-gap-seconds", 15));
+        int maxGap = Math.max(minGap, cfg.i("rules.sudden-blindness.max-gap-seconds", 30));
+        blindCountdown = duration + minGap + random.nextInt(maxGap - minGap + 1);
+        int ticks = duration * 20;
         for (ServerPlayer p : holders) {
             if (p.isAlive()) {
                 McCompat.blind(p, ticks);
